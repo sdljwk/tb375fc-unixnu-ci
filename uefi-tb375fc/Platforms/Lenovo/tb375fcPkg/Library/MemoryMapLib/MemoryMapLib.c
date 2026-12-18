@@ -54,8 +54,8 @@
 //
 #define TB375FC_PAYLOAD_BASE       0x40800150ULL
 #define TB375FC_PAYLOAD_RESERVED   0x40800000ULL
-#define TB375FC_PAYLOAD_SIZE       0x03E00000ULL
-#define TB375FC_PAYLOAD_END        0x44601000ULL
+#define TB375FC_PAYLOAD_SIZE       0x06400000ULL
+#define TB375FC_PAYLOAD_END        0x46C01000ULL
 
 STATIC
 EFI_MEMORY_REGION_DESCRIPTOR
@@ -79,9 +79,9 @@ gMemoryDescriptor[] = {
   // sort step needs. Their real extent is FD_BASE .. 0x47c00000, whatever the
   // configured FD size is.
   {"UEFI FD",            0x40000000, 0x00800000, AddMem, SYS_MEM, SYS_MEM_CAP, BsCode, WRITE_BACK},    // FD_BASE / FD_SIZE
-  {"Payload",            0x40800000, 0x03E01000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // payload FAT volume, 0x40800150..0x44600150
-  {"UEFI Stack",         0x44601000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},    // PcdCPUCoresStackBase
-  {"DXE Heap",           0x44641000, 0x035BF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},    // stack end .. 0x47c00000
+  {"Payload",            0x40800000, 0x06401000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // payload FAT volume, 0x40800150..0x46c00150
+  {"UEFI Stack",         0x46C01000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},    // PcdCPUCoresStackBase
+  {"DXE Heap",           0x46C41000, 0x00FBF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},    // stack end .. 0x47c00000
   {"DDR Kernel Tail",    0x47C00000, 0x00080000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x47c00000-0x47c7ffff
   // LK DTB + tags. E3: dtb_addr 0x47c80000, dt payload 411812 bytes.
   // E1: "47c80000-47d15fff : reserved". The entry spans the whole 4 MiB LK

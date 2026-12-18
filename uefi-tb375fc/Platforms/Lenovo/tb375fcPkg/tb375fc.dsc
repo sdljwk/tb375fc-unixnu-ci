@@ -123,7 +123,7 @@
   # 4 KiB-aligned end, so the payload size, this PCD and
   # Resources/Configs/tb375fc.toml must always change together.
   #
-  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0x44601000
+  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0x46C01000
   gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x40000
 
   #

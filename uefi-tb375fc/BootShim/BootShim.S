@@ -52,7 +52,7 @@ _Head:
     reservation at 0x47c80000, inside the region MemoryMapLib.c declares as
     the DXE heap - which is not in use yet when the shim runs.
   */
-.equ STAGE_ADDR, 0x44700000
+.equ STAGE_ADDR, 0x46D00000
 
 #if REQUIRES_KERNEL_HEADER == 1
   /*

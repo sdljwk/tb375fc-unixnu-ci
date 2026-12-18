@@ -43,7 +43,8 @@ STATIC CONST EFI_GUID  mExitBootServicesGuid = {
   0x27ABF055, 0xB1B8, 0x4C26, { 0x80, 0x48, 0x74, 0x8F, 0x37, 0xBA, 0xA2, 0xBD }
 };
 
-#define TB375FC_RAMDISK_BASE   0x66F00000ULL   /* LK ramdisk window: the UEPL payload destination */
+#define TB375FC_PLANB_BASE     0x40800150ULL   /* Plan B: FAT volume appended directly behind FD */
+#define TB375FC_RAMDISK_BASE   0x66F00000ULL   /* LK ramdisk window: UEPL payload destination */
 #define TB375FC_BLOCK_SIZE     512U
 #define TB375FC_LABEL          "TB375FC"
 
@@ -376,10 +377,16 @@ Tb375fcRamDiskEntry (
                   );
   DEBUG ((DEBUG_ERROR, "TB375FC: exit-boot beacon -> %r\n", Status));
 
-  if (!IsPayloadFat ((UINTN)TB375FC_RAMDISK_BASE, &Size)) {
-    DEBUG ((DEBUG_ERROR, "TB375FC: no payload FAT volume at 0x%lx\n", TB375FC_RAMDISK_BASE));
-    return EFI_NOT_FOUND;
+  if (IsPayloadFat ((UINTN)TB375FC_PLANB_BASE, &Size)) {
+    DEBUG ((DEBUG_ERROR, "TB375FC: Plan B payload FAT volume at 0x%lx (%lu bytes)\n", TB375FC_PLANB_BASE, Size));
+    return Publish (TB375FC_PLANB_BASE, Size);
   }
 
-  return Publish (TB375FC_RAMDISK_BASE, Size);
+  if (IsPayloadFat ((UINTN)TB375FC_RAMDISK_BASE, &Size)) {
+    DEBUG ((DEBUG_ERROR, "TB375FC: UEPL payload FAT volume at 0x%lx (%lu bytes)\n", TB375FC_RAMDISK_BASE, Size));
+    return Publish (TB375FC_RAMDISK_BASE, Size);
+  }
+
+  DEBUG ((DEBUG_ERROR, "TB375FC: no payload FAT volume at 0x%lx or 0x%lx\n", TB375FC_PLANB_BASE, TB375FC_RAMDISK_BASE));
+  return EFI_NOT_FOUND;
 }

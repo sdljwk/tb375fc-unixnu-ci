@@ -67,13 +67,20 @@ jobs:
           ./unixnu defconfig "$DEFCONFIG"
           ./unixnu tree
 
-      - name: Build TB375FC Mu-Silicium UEFI and Plan A boot.img
+      - name: Build TB375FC Mu-Silicium UEFI, Plan A boot.img, and Plan B 100MiB BootShim
         working-directory: framework
         env:
           DEVICE_DIR: ${{ github.workspace }}/device
           CLANG_BIN: /usr/bin/
         run: |
           bash "$DEVICE_DIR/ci/build-firmware.sh"
+          clang --target=aarch64-none-elf -c -O2 \
+            -DFD_BASE=0x40000000 -DFD_SIZE=0x00800000 \
+            -DREQUIRES_KERNEL_HEADER=1 -DARM64_IMAGE_SIZE=0x06C00150 \
+            -o "$RUNNER_TEMP/BootShim-planB-100m.o" \
+            "$DEVICE_DIR/uefi-tb375fc/BootShim/BootShim.S"
+          llvm-objcopy -O binary "$RUNNER_TEMP/BootShim-planB-100m.o" "$RUNNER_TEMP/BootShim-planB-100m.bin"
+          ls -l "$RUNNER_TEMP/BootShim-planB-100m.bin"
 
       - name: Collect UEFI outputs and logs
         if: always()
@@ -81,6 +88,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/uefi-out"
           FD="$RUNNER_TEMP/Mu-Silicium/Build/tb375fcPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
           [ -f "$FD" ] && cp "$FD" "$RUNNER_TEMP/uefi-out/" || true
+          [ -f "$RUNNER_TEMP/BootShim-planB-100m.bin" ] && cp "$RUNNER_TEMP/BootShim-planB-100m.bin" "$RUNNER_TEMP/uefi-out/" || true
           BOOT=$(find framework/out -type f -name 'boot*.img' -print -quit 2>/dev/null || true)
           [ -n "$BOOT" ] && cp "$BOOT" "$RUNNER_TEMP/uefi-out/uefi-boot.img" || true
           [ -f "$RUNNER_TEMP/tb375fc-board.dtb" ] && cp "$RUNNER_TEMP/tb375fc-board.dtb" "$RUNNER_TEMP/uefi-out/" || true
