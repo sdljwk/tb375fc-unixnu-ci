@@ -18,6 +18,8 @@ cp -a "$DEVICE_DIR/uefi-tb375fc/Platforms/." "$MU/Platforms/"
 cp -a "$DEVICE_DIR/uefi-tb375fc/Silicon/." "$MU/Silicon/"
 cp -a "$DEVICE_DIR/uefi-tb375fc/Resources/." "$MU/Resources/"
 dtc -I dts -O dtb -i "$DEVICE_DIR/soc/mt6897/dts" -o "$MU/Resources/DTBs/tb375fc.dtb" "$MU/Resources/DTBs/dts/tb375fc.dts"
+echo "== apply TB375FC DarwinBoot Entry.S PoC cache-clean patch"
+patch -p1 -N -d drivers/DarwinBoot < "$DEVICE_DIR/uefi-tb375fc/patches/darwinboot-entry-poc.patch"
 echo "== EDK II build"
 ./unixnu build firmware --uefi "$MU" --edk2 "$EDK2" --skip-preflight
 FD="$MU/Build/tb375fcPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"

@@ -89,7 +89,7 @@ gMemoryDescriptor[] = {
   {"LK DTB",             0x47C80000, 0x00400000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x47c80000-0x4807ffff
   // 0x48080000-0x4817ffff (reserved, E1)
   {"AEE Debug KInfo",    0x48080000, 0x00010000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 /reserved-memory/mblock-1
-  {"PStore",             0x48090000, 0x000E0000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 /reserved-memory/mblock-2
+  {"PStore",             0x48090000, 0x000E0000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN}, // E2 /reserved-memory/mblock-2
   {"MiniRdDump",         0x48170000, 0x00010000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 /reserved-memory/mblock-3
 
   // 0x48180000-0x23fffffff: generated strictly from live HA2KJFEB ZUXOS 1.5.10.123 FDT + /proc/iomem.

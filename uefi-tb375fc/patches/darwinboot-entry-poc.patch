@@ -1,0 +1,125 @@
+--- a/DarwinBootPkg/Driver/Entry.S
++++ b/DarwinBootPkg/Driver/Entry.S
+@@ -7,13 +7,30 @@
+ 
+ // x0=boot_args PA, x1=entry PA, x2=owned PA, x3=owned size, x4=frame buffer
+ // PA (0 for none), x5=its size in bytes. EL1 only.
++//
++// HakiOS (TB375FC) change, v9 proposal:
++// 1. Once SCTLR_EL1.M/C/I are clear, the rest of this function is fetched NON-cacheable, i.e. straight from DRAM.
++//    The DXE core loaded this image with InvalidateInstructionCacheRange only (data cleaned to PoU, ArmPkg
++//    ArmCacheMaintenanceLib), so the DRAM copy of these lines can still be stale (dirty in L2/L3). Whether it is
++//    depends on what evicted the lines earlier: an intermittent hang between the green band and the kernel's first
++//    instruction. Clean [DarwinEnter, DarwinEnterEnd) to PoC together with the window, before the MMU goes off.
++// 2. Markers in the Linux ramoops PMSG ring at 0x480f0000 (the FD's own log ring, mapped uncached by MemoryMapLib;
++//    device memory once the MMU is off): K0a right before the MMU goes off, K0b after it, right before `br x1`.
++//    K0b missing with K0a present = the tail of this function did not run.
++// 3. Also cleaned: the green band. Everything else the kernel reads with the MMU off (args, ADT, RAM disk, trust
++//    cache, policy, kernel) lies inside [x2, x2+x3) and was already cleaned; DarwinEnter uses no stack and no
++//    page tables after the MMU goes off. `ic iallu; dsb; isb` again right before `br x1`.
+ ASM_FUNC(DarwinEnter)
++DarwinEnterStart:
+   msr daifset, #15
++  mov x12, x4               // HakiOS: remember the green band (frame buffer PA, bytes) for its clean to PoC
++  mov x13, #0
+   // Paint the top 1/16 of the framebuffer green (BGRA 0xFF00FF00)
+   // before cache maintenance, MMU shutdown and the branch to the kernel.
+   cbz x4, 2f
+   lsr x9, x5, #4
+   bic x9, x9, #7
++  mov x13, x9
+   mov w10, #0xFF00
+   movk w10, #0xFF00, lsl #16
+   mov x11, x4
+@@ -36,10 +53,33 @@
+   add x4, x4, x6
+   cmp x4, x5
+   b.lo 1b
++  // HakiOS: this function's own code (and its marker strings) to PoC as well.
++  adr x4, DarwinEnterStart
++  bic x4, x4, x7
++  adr x5, DarwinEnterEnd
++4:
++  dc civac, x4
++  add x4, x4, x6
++  cmp x4, x5
++  b.lo 4b
++  // HakiOS: the green band too (the frame buffer is write-through in this FD, so this only makes it explicit).
++  cbz x12, 11f
++  add x5, x12, x13
++  bic x4, x12, x7
++10:
++  dc civac, x4
++  add x4, x4, x6
++  cmp x4, x5
++  b.lo 10b
++11:
+   dsb sy
+   ic iallu
+   dsb sy
+   isb
++  adr x16, HakiosK0a
++  adr x17, 5f
++  b HakiosMark
++5:
+   mrs x4, sctlr_el1
+   bic x4, x4, #1
+   bic x4, x4, #4
+@@ -49,4 +89,57 @@
+   tlbi vmalle1
+   dsb sy
+   isb
++  adr x16, HakiosK0b
++  adr x17, 6f
++  b HakiosMark
++6:
++  ic iallu                  // HakiOS: no stale instruction-cache line can survive into the kernel
++  dsb sy
++  isb
+   br x1
++
++// Append the NUL-terminated string at x16 to the PMSG ring (DBGC: sig, start, size, data; 0x80000 bytes), as the
++// kernel's hakios_early_mark does. Return through x17; clobbers x9-x15. Keeps x0-x8.
++HakiosMark:
++  movz x9, #0x0000
++  movk x9, #0x480f, lsl #16
++  ldr w10, [x9]
++  ldr w11, [x9, #4]
++  ldr w12, [x9, #8]
++  movz w13, #0xfff4
++  movk w13, #0x7, lsl #16
++  movz w14, #0x4244
++  movk w14, #0x4347, lsl #16
++  cmp w10, w14
++  b.ne 7f
++  cmp w11, w13
++  b.hs 7f
++  cmp w12, w13
++  b.ls 8f
++7:
++  str w14, [x9]
++  mov w11, #0
++  mov w12, #0
++8:
++  ldrb w15, [x16], #1
++  cbz w15, 9f
++  add x10, x9, #12
++  strb w15, [x10, w11, uxtw]
++  add w11, w11, #1
++  cmp w11, w13
++  csel w11, wzr, w11, eq
++  cmp w12, w13
++  cinc w12, w12, lo
++  b 8b
++9:
++  str w11, [x9, #4]
++  str w12, [x9, #8]
++  dsb sy
++  br x17
++
++HakiosK0a:
++  .asciz "[HAKIOS-DB] K0a DarwinEnter: window and own code cleaned to PoC; MMU off next\n"
++HakiosK0b:
++  .asciz "[HAKIOS-DB] K0b DarwinEnter: MMU off; branching to the kernel entry\n"
++  .balign 64
++DarwinEnterEnd:
