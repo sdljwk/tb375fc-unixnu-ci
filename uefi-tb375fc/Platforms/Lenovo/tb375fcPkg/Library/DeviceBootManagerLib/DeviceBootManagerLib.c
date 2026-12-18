@@ -323,6 +323,14 @@ DeviceBootManagerBdsEntry (
 {
   EFI_STATUS  Status;
 
+  // Bring-up visual heartbeat: paint rows 16..31 yellow on Frame 1 at BDS entry.
+  {
+    volatile UINT32 *Px = (volatile UINT32 *)(UINTN)(0xFD37E000ULL + 2944ULL * 16ULL * 4ULL);
+    for (UINTN i = 0; i < 2944U * 16U; i++) {
+      Px[i] = 0xFFFFFF00U;
+    }
+  }
+
   Status = StartUniXnuApplication ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "TB375FC: UniXNU was not started (%r), falling back to BDS\n", Status));

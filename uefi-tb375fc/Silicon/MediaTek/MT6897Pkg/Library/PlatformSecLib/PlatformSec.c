@@ -28,6 +28,17 @@ DisableWatchDogTimer ()
 VOID
 PlatformInitialize ()
 {
+  EFI_MEMORY_REGION_DESCRIPTOR FbRegion;
+
   // Disable WatchDog Timer
   DisableWatchDogTimer ();
+
+  // Bring-up visual heartbeat: paint a 16-row cyan bar at top of Frame 1
+  // so SEC entry is immediately visible even if DXE stops later.
+  if (!EFI_ERROR (LocateMemoryRegionByName ("Display Reserved", &FbRegion))) {
+    volatile UINT32 *Px = (volatile UINT32 *)(UINTN)FbRegion.Address;
+    for (UINTN i = 0; i < 2944U * 16U; i++) {
+      Px[i] = 0xFF00FFFFU;
+    }
+  }
 }

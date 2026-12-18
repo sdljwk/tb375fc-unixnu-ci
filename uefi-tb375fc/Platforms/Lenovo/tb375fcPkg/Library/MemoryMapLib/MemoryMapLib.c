@@ -92,142 +92,55 @@ gMemoryDescriptor[] = {
   {"PStore",             0x48090000, 0x000E0000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 /reserved-memory/mblock-2
   {"MiniRdDump",         0x48170000, 0x00010000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 /reserved-memory/mblock-3
 
-  // 0x48180000-0x48400fff (System RAM, E1)
-  {"DDR Mid 0",          0x48180000, 0x00280000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48180000-0x483fffff
-  // 4 KiB hole the kernel does not report in /proc/iomem; the device tree is
-  // the source: E2 /reserved-memory/mblock-6-crypto_hw 0x48401000/0x1000.
-  {"Crypto HW",          0x48401000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-
-  // 0x48402000-0x487fffff (System RAM, E1)
-  {"DDR Mid 1",          0x48402000, 0x003FE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48402000-0x487fffff
-
-  // 0x48800000-0x489fffff (reserved, E1) - E2 /reserved-memory/mblock-4-BL31-reserved
-  {"BL31",               0x48800000, 0x00200000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-
-  // 0x48a00000-0x6fffdfff (System RAM, E1) up to the LK ramdisk window
-  {"DDR Mid 2",          0x48A00000, 0x1E500000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48a00000-0x66efffff
+  // 0x48180000-0x23fffffff: generated strictly from live HA2KJFEB ZUXOS 1.5.10.123 FDT + /proc/iomem.
+  // Every mblock-* /reserved-memory node is Reserv; every free DRAM run is Conv; zero gaps across all 8 GiB.
+  {"DDR Free 0",         0x48180000, 0x00281000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48180000-0x48400fff
+  {"Crypto HW",          0x48401000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-6-crypto_hw
+  {"DDR Free 1",         0x48402000, 0x003FE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48402000-0x487fffff
+  {"BL31",               0x48800000, 0x00200000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-4-BL31-reserved
+  {"DDR Free 2",         0x48A00000, 0x1E500000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48a00000-0x66efffff
   // LK boot ramdisk / mtkloader UEPL LZMA payload window: 128 MiB at 0x66f00000..0x6eefffff.
   {"Boot Ramdisk",       0x66F00000, 0x08000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x66f00000-0x6eefffff
-  {"DDR Mid 3",          0x6EF00000, 0x00FFE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x6ef00000-0x6fffdfff
+  {"DDR Free 3",         0x6EF00000, 0x010FE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x6ef00000-0x6fffdfff
+  {"Security Dice",      0x6FFFE000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-12-security_dice_common
+  {"DDR Free 4",         0x6FFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x6ffff000-0x6fffffff
+  {"TEE Reserved",       0x70000000, 0x05000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-25-tee-reserved
+  {"DDR Free 5",         0x75000000, 0x05000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x75000000-0x79ffffff
+  {"ADSP Reserved",      0x7A000000, 0x01230000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-36-adsp_image_reserved
+  {"DDR Free 6",         0x7B230000, 0x009D0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x7b230000-0x7bbfffff
+  {"GPU SMMU TEE",       0x7BC00000, 0x03D00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-44/20/5/37/13/24 (GPUEB+SMMU+aee_lk+GPU+tee-secmem)
+  {"DDR Free 7",         0x7F900000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x7f900000-0x7f9fffff
+  {"MCUPM Reserved",     0x7FA00000, 0x00400000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-23/22 MCUPM
+  {"DDR Free 8",         0x7FE00000, 0x000FF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x7fe00000-0x7fefefff
+  {"CSFFW EMI CCU",      0x7FEFF000, 0x00201000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-43/9/32
+  {"DDR Free 9",         0x80100000, 0x0CB00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x80100000-0x8cbfffff
+  {"CONNSYS WiFi SCP",   0x8CC00000, 0x02120000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-38/39/40
+  {"DDR Free 10",        0x8ED20000, 0x00030000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x8ed20000-0x8ed4ffff
+  {"APU SCP Share",      0x8ED50000, 0x00B48000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-34/31
+  {"DDR Free 11",        0x8F898000, 0x00068000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x8f898000-0x8f8fffff
+  {"APU Secure",         0x8F900000, 0x00700000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-35/33
+  {"DDR Free 12",        0x90000000, 0x0F06F000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x90000000-0x9f06efff
+  {"SSPM MET Res",       0x9F06F000, 0x00F90000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-46/41/21
+  {"DDR Free 13",        0x9FFFF000, 0x1EB01000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x9ffff000-0xbeafffff
+  {"VCP SCP ATF",        0xBEB00000, 0x01500000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-29/30/11
+  {"DDR Free 14",        0xC0000000, 0x38000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xc0000000-0xf7ffffff
+  {"ADSP Shared",        0xF8000000, 0x00530000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-42-adsp_shared_reserved
+  {"DDR Free 15",        0xF8530000, 0x032D0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xf8530000-0xfb7fffff
+  {"DFD SoC Dump",       0xFB800000, 0x00300000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-28-platform-debug_dfdsoc_dump
+  {"DDR Free 16",        0xFBB00000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xfbb00000-0xfbbfffff
+  {"DFD MCU Dump",       0xFBC00000, 0x00280000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-7-platform-debug_dfdmcu_dump
+  {"DDR Free 17",        0xFBE80000, 0x00014000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xfbe80000-0xfbe93fff
+  {"SLBC Shared",        0xFBE94000, 0x00040000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-45-platform-debug_slbc_shared
 
-  // 0x6fffe000-0x6fffefff (reserved, E1) - E2 mblock-12-security_dice_common
-  {"Security Dice",      0x6FFFE000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-  // 0x6ffff000-0x6fffffff (System RAM, E1)
-  {"DDR Mid 4",          0x6FFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+  // Framebuffer (ZUXOS 1.5.10.123 live FDT mblock-14-framebuffer: 0xFBED4000 + 0x0412B000 = 0xFFFFF000).
+  // Panel scans Frame 1 = 0xFBED4000 + 0x014AA000 = 0xFD37E000.
+  {"Display Frame 0",    0xFBED4000, 0x014AA000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+  {"Display Reserved",   0xFD37E000, 0x02C81000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
 
-  // 0x70000000-0x74ffffff (reserved, E1) - E2 mblock-24-tee-reserved
-  {"TEE Reserved",       0x70000000, 0x05000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-
-  // 0x75000000-0x7bffffff (System RAM, E1)
-  {"DDR High 0",         0x75000000, 0x07000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-
-  // 0x7c000000-0x7d22ffff (reserved, E1) - E2 mblock-35-adsp_image_reserved
-  {"ADSP Reserved",      0x7C000000, 0x01230000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-
-  // 0x7d230000-0x7ebfffff (System RAM, E1)
-  {"DDR High 1",         0x7D230000, 0x019D0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-
-  // 0x7ec00000-0x7fdfffff (reserved, E1)
-  {"GPU MPU Table",      0x7EC00000, 0x00600000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-37-me_GPUmputab_PMA
-  {"GPU Reserved",       0x7F200000, 0x00500000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-13-me_gpu_reserved
-  // 0x7f700000-0x7fdfffff (System RAM, E1)
-  {"DDR High 2",         0x7F700000, 0x00700000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-
-  // 0x7fe00000-0x7fe6ffff (System RAM, E1)
-  {"DDR High 3",         0x7FE00000, 0x00070000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-  // 0x7fe70000-0x7ffeffff (reserved, E1) - E2 mblock-43-me_GPUEB_SHARED
-  {"GPUEB Shared",       0x7FE70000, 0x00180000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-
-  // 0x7fff0000-0x7fffdfff (System RAM, E1) with a reserved 4 KiB hole
-  {"DDR High 4",         0x7FFF0000, 0x0000B000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x7fff0000-0x7fffafff
-  {"EMI MBIST Buf",      0x7FFFF000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-9-emi_mbist_buf
-
-  // 0x80000000-0x800fffff (reserved, E1) - E2 mblock-31-mm_ccu_reserved
-  {"MM CCU",             0x80000000, 0x00100000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-
-  // 0x80100000-0x8cbfffff (System RAM, E1)
-  {"DDR High 5",         0x80100000, 0x0CB00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-
-  // 0x8cc00000-0x8ed1ffff (reserved, E1)
-  {"CONNSYS EMI",        0x8CC00000, 0x00D00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-38-consys_emi_reserved
-  {"WiFi Reserve",       0x8D900000, 0x01400000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-39 shared-dma-pool wifi
-  {"SCP EMI",            0x8ED00000, 0x00020000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-40-scp_emi_reserved
-
-  // 0x8ed20000-0x8ed4ffff (System RAM, E1) - 192 KiB between two reservations
-  {"DDR High 6",         0x8ED20000, 0x00030000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-
-  // 0x8ed50000-0x8f8fffff (reserved, E1)
-  {"APU RV Coredump",    0x8ED50000, 0x002B0000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-33
-  {"SCP Share",          0x8F000000, 0x00898000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-30-reserve-memory-scp_share
-  {"DDR High 7",         0x8F898000, 0x00068000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x8f898000-0x8f8fffff
-
-  // 0x8f900000-0x8fffffff (reserved, E1)
-  {"APU SAPU",           0x8F900000, 0x00100000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-34-apu_sapu_apurvgzctrlshm
-  {"APU RV Secure",      0x8FA00000, 0x00600000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-32-apu_apusys-rv_secure
-
-  // 0x90000000-0x9f06efff (System RAM, E1)
-  {"DDR High 8",         0x90000000, 0x0F06F000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-
-  // 0x9f06f000-0x9fffefff (reserved, E1)
-  {"SSPM AP Shared",     0x9F06F000, 0x00110000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-45-sspm_ap-shared
-  {"MET Res Ram",        0x9F17F000, 0x00C00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-28-debug_met_res-ram
-  {"SSPM Reserved",      0x9FD7F000, 0x00280000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // E2 mblock-21-SSPM-reserved
-
-  //
-  // --- Framebuffer handed over by LK -------------------------------------
-  //
-  // LK reserves the whole 62.56 MiB window and reports its base:
-  //   E2 /chosen: atag,videolfb-fb_base_l = 0xfc16f000, atag,videolfb-fb_base_h = 0,
-  //              atag,videolfb-vramSize  = 0x3e90000,
-  //              atag,lcmname = "nt36532_dsi_vdo_144hz_tianma_lcm_drv".
-  //   E2 /reserved-memory/mblock-14-framebuffer: <0 0xfc16f000 0 0x3e90000>.
-  //   E1: "fc16f000-ffffefff : reserved".
-  //
-  // That window is NOT a single buffer. It is three 2944x1840x32 frames:
-  //   frame size = 2944 * 1840 * 4 = 0x14AA000 (21,667,840 bytes)
-  //   3 * 0x14AA000 = 0x3DFE000, plus a 0x92000 tail to the 0x3E90000 end.
-  //
-  // MEASURED ON THE UNIT (beacon6 and beacon7, 2026-11-07): the panel does
-  // not scan frame 0. It scans frame 1, at 0xfc16f000 + 0x14AA000.
-  //   beacon6 painted frame 0 red, frame 1 green, frame 2 blue with 1/2/3
-  //   marker squares; the panel showed green on top with frame 1's two
-  //   squares, and blue underneath starting at 95% with frame 2's squares.
-  //   beacon7 then painted colour bars into frame 1 only and the panel showed
-  //   them upright and correctly placed. Frame 0 was never visible.
-  //
-  // Programming the reported base therefore leaves the menu drawing into a
-  // buffer that is never scanned out - which is exactly why every firmware
-  // build so far rendered a black screen while every GOP call succeeded.
-  //
-  // The window is covered by four descriptors with NO gaps, because a hole in
-  // the memory map leaves DXE trying to manage pages it has no descriptor for
-  // (measured on 2026-11-07: declaring only frames 0 and 1, i.e. stopping at
-  // 0xFEAC3000, produced an immediate data abort with FAR=0, ISS=0x45).
-  //
-  //   0xFC16F000  0x014AA000  frame 0  (LK leaves its logo here; not scanned)
-  //   0xFD619000  0x029E6000  frame 1 + frame 2 + tail -> "Display Reserved"
-  //   0xFFFFF000  -           end of LK's window
-  //
-  // "Display Reserved" starts at frame 1 because that is the frame the panel
-  // actually scans (beacon6/beacon7), and it runs to the end of the window so
-  // that the four descriptors tile the whole 0x3E90000 reservation.
-  //
-  // SimpleFbDxe and FrameBufferSerialPortLib both find this region by the
-  // literal name "Display Reserved", so both draw from frame 1.
-  {"Display Frame 0",    0xFC16F000, 0x014AA000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
-  //
-  // The name here must stay "Display Reserved": FrameBufferSerialPortLib looks
-  // its console surface up by that literal string, and if the lookup fails the
-  // serial port never initialises, which takes the whole ConOut/ConIn stack
-  // down with it and hangs BDS on the vendor logo (measured on 2026-11-07 by
-  // renaming the region to "Display Scanout").
-  //
-  // The console therefore does share this buffer with the menu. That conflict
-  // is handled on the menu side instead, by yielding the panel once the UI owns
-  // it and by logging before drawing rather than after (see UniXNULogYieldPanel
-  // in Main.c and the ordering in Menu.c).
-  //
-  {"Display Reserved",   0xFD619000, 0x029E6000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+  // High DRAM bank above 4 GiB: 4.93 GiB contiguous free RAM for DarwinBoot / XNU window.
+  {"DDR Top Page",       0xFFFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+  {"DDR Bank 1",        0x100000000,0x13BC00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x100000000-0x23bbfffff
+  {"Secure Top",        0x23BC00000,0x04400000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x23bc00000-0x23fffffff
 
   //
   // --- Register windows ---------------------------------------------------
