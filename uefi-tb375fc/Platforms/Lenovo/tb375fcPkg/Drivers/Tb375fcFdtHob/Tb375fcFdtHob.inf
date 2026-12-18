@@ -1,0 +1,34 @@
+## @file
+#  TB375FC FDT entry-argument HOB builder.
+#
+#  Rebuilds the GUID HOB (DAEE82E6-8090-4E72-BFB9-78C13CD4E359) that
+#  UniXNURamDiskDxe uses to reach the bootloader device tree, which the
+#  Silicium SEC entry drops on MT6897.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Tb375fcFdtHob
+  FILE_GUID      = C1A0E7B2-5D3C-4A8E-9B6F-2E4D7A1C9B33
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Tb375fcFdtHobEntry
+
+[Sources]
+  Tb375fcFdtHob.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  HobLib
+  IoLib
+  UefiDriverEntryPoint
+
+[Depex]
+  TRUE

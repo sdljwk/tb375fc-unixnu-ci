@@ -1,0 +1,27 @@
+## @file
+#  SerialPortLib for the MediaTek MT6897 UART0 on the Lenovo TB375FC.
+#
+#  Replaces SiliciumPkg's FrameBufferSerialPortLib, so DEBUG output and the
+#  Advanced Logger hardware port leave through UART0 (0x11001000) instead of
+#  the panel. The library is passive: the bootloader owns the line settings.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = MtkSerialPortLib
+  FILE_GUID      = 6D1E7C55-4B1B-4E38-9F2B-3B0A5C7E9A11
+  MODULE_TYPE    = BASE
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS  = SerialPortLib
+
+[Sources]
+  MtkSerialPortLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  IoLib

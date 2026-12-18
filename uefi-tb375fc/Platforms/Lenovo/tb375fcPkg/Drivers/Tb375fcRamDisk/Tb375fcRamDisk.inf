@@ -1,0 +1,38 @@
+## @file
+#  TB375FC payload-window block device.
+#
+#  Publishes the fixed boot-image ramdisk window (0x66F00000, 62 MiB) so the FAT
+#  driver can expose the UniXNU payload volume without the SEC entry-argument
+#  HOB that MT6897 never builds.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = Tb375fcRamDisk
+  FILE_GUID      = 7C1E5D2A-9F3B-4C62-8A17-5D6B0E4C2F91
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = Tb375fcRamDiskEntry
+
+[Sources]
+  Tb375fcRamDisk.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Depex]
+  TRUE

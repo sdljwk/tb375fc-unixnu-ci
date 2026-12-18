@@ -1,0 +1,97 @@
+name: TB375FC UEFI build
+
+# Open-source Mu-Silicium + DarwinBoot + UniXNU menu firmware for Lenovo TB375FC (MT6897).
+# Produces SILICIUM_UEFI.fd and Plan A boot.img (gzip(BootShim + FD) + DTB) for Slot B testing.
+# Contains zero Apple or Lenovo proprietary files.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: EDK II build target (DEBUG or RELEASE)
+        default: "DEBUG"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tb375fc-uefi-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UNIXNU_DEVICE: ${{ github.workspace }}/device
+  DEFCONFIG: bootstrap_defconfig
+  FRAMEWORK_REVISION: 5dc00d201496a1e7a72d1f5db23f041eb94ace1c
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out public device sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Check out pinned public UniXNU
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.FRAMEWORK_REVISION }}
+          path: framework
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential uuid-dev device-tree-compiler \
+            clang lld llvm nasm iasl mtools python3-venv
+          clang --version | head -1
+          lld-link --version | head -1
+          which llvm-lib llvm-rc dtc
+
+      - name: Prepare UniXNU tree and DarwinBoot submodule
+        working-directory: framework
+        run: |
+          git apply ../device/patches/framework/prepare-xnu-source.patch
+          git submodule update --init --depth 1 drivers/DarwinBoot
+          ./unixnu defconfig "$DEFCONFIG"
+          ./unixnu tree
+
+      - name: Build TB375FC Mu-Silicium UEFI and Plan A boot.img
+        working-directory: framework
+        env:
+          DEVICE_DIR: ${{ github.workspace }}/device
+          CLANG_BIN: /usr/bin
+        run: |
+          bash "$DEVICE_DIR/ci/build-firmware.sh"
+
+      - name: Collect UEFI outputs and logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/uefi-out"
+          FD="$RUNNER_TEMP/Mu-Silicium/Build/tb375fcPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          [ -f "$FD" ] && cp "$FD" "$RUNNER_TEMP/uefi-out/" || true
+          BOOT=$(find framework/out -type f -name 'boot*.img' -print -quit 2>/dev/null || true)
+          [ -n "$BOOT" ] && cp "$BOOT" "$RUNNER_TEMP/uefi-out/uefi-boot.img" || true
+          [ -f "$RUNNER_TEMP/tb375fc-board.dtb" ] && cp "$RUNNER_TEMP/tb375fc-board.dtb" "$RUNNER_TEMP/uefi-out/" || true
+          find framework/out -type f -name '*.log' -exec cp {} "$RUNNER_TEMP/uefi-out/" \; 2>/dev/null || true
+          cd "$RUNNER_TEMP/uefi-out" && sha256sum * > SHA256SUMS.txt 2>/dev/null || true
+          ls -la "$RUNNER_TEMP/uefi-out"
+
+      - name: Upload UEFI artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tb375fc-uefi-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/uefi-out/
+          retention-days: 14
