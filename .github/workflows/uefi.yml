@@ -71,7 +71,7 @@ jobs:
         working-directory: framework
         env:
           DEVICE_DIR: ${{ github.workspace }}/device
-          CLANG_BIN: /usr/bin
+          CLANG_BIN: /usr/bin/
         run: |
           bash "$DEVICE_DIR/ci/build-firmware.sh"
 
