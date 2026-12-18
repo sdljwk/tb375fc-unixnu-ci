@@ -1,0 +1,417 @@
+From d566739ceedaedf307d8caaf06a7a834d9289e78 Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 18:55:16 +0900
+Subject: [PATCH 12/17] loader: start the UEFI firmware once on request
+ ("HAKIOS:BOOT-UEFI"), Android otherwise
+
+chainboot.py --uefi FD puts the UEFI FD into the boot image as "UEFD" {size, base} + the FD (at
+res3, or after the XNU payload). When Android left "HAKIOS:BOOT-UEFI" in the pmsg zone, the loader
+wipes it (and any XNU request), logs "boot: UEFI (requested)", draws a line, copies uefi_stub to the
+board's chain_stub address and enters it: the stub moves the FD down to its base over the loader
+(D-cache cleaned around the copy, I-cache invalidated) and branches to it with LK's x0..x3, SP,
+DAIF, SCTLR and VBAR, saved by start.S at entry (lk_entry), at the same EL: the state LK gives the
+FD through BootShim. Without the request nothing changes: Android as before.
+
+---
+ loader/chainboot.py     |  34 ++++++++++-
+ loader/mtkloader.c      | 130 ++++++++++++++++++++++++++++++++++++++++
+ loader/start.S          |  93 ++++++++++++++++++++++++++++
+ tests/chainboot_test.py |  43 ++++++++++++-
+ 4 files changed, 296 insertions(+), 4 deletions(-)
+
+diff --git a/loader/chainboot.py b/loader/chainboot.py
+index 4aa8e9e..a523677 100644
+--- a/loader/chainboot.py
++++ b/loader/chainboot.py
+@@ -2,7 +2,12 @@
+ """
+ Put a bare-metal program in front of Android's kernel in a boot image (header v2, v3 or v4).
+ 
+-  chainboot.py <android-boot.img> <program.bin> <out.img> [payload.bin]
++  chainboot.py <android-boot.img> <program.bin> <out.img> [payload.bin] [--uefi FD [--uefi-base ADDR]]
++
++--uefi FD: a UEFI firmware volume (the TB375FC UEFI FD) that mtkloader starts on request
++("HAKIOS:BOOT-UEFI" in pmsg), as "UEFD" {u32 magic, u32 size, u64 base} + the FD, after the XNU
++payload (16-aligned) or in its place at res3 when there is none. The base (default 0x40000000) is
++where the FD runs: the loader moves it there over itself and enters it.
+ 
+ LK decompresses the kernel and enters it where it loads kernels (the board file's kernel_load;
+ the loader relocates itself when LK chose another place, start.S). The new kernel is program.bin,
+@@ -91,9 +96,32 @@ def build_v3(d, hver, new_kernel, rest):
+     return bytes(hdr) + pad(new_kernel, V3_PAGE) + pad(ramdisk, V3_PAGE)
+ 
+ 
++def uefi_container(fd, base):
++    # mtkloader.c uefi_find/boot_uefi: "UEFD", u32 size, u64 base (where the FD runs and is entered), the FD
++    if len(fd) == 0 or len(fd) % 16:
++        raise SystemExit(f'UEFI FD of {len(fd)} bytes: its size must be a non-zero multiple of 16')
++    if fd[0x28:0x2c] != b'_FVH':
++        raise SystemExit('UEFI FD: no firmware volume ("_FVH" at 0x28) at its start')
++    return struct.pack('<IIQ', 0x44464555, len(fd), base) + fd
++
++
+ def main():
+-    src, prog_path, out = sys.argv[1:4]
+-    payload = open(sys.argv[4], 'rb').read() if len(sys.argv) > 4 else b''
++    argv = sys.argv[1:]
++    uefi = b''
++    uefi_base = 0x40000000
++    while '--uefi-base' in argv:
++        i = argv.index('--uefi-base')
++        uefi_base = int(argv[i + 1], 0)
++        del argv[i:i + 2]
++    if '--uefi' in argv:
++        i = argv.index('--uefi')
++        uefi = open(argv[i + 1], 'rb').read()
++        del argv[i:i + 2]
++    src, prog_path, out = argv[0:3]
++    payload = open(argv[3], 'rb').read() if len(argv) > 3 else b''
++    if uefi:
++        # after the XNU payload (16-aligned), or alone at res3
++        payload = (pad(payload, 16) if payload else b'') + uefi_container(uefi, uefi_base)
+     d = open(src, 'rb').read()
+     assert d[:8] == b'ANDROID!', 'not an Android boot image'
+     hver = struct.unpack_from('<I', d, 40)[0]
+diff --git a/loader/mtkloader.c b/loader/mtkloader.c
+index ec7036f..62ea0d5 100644
+--- a/loader/mtkloader.c
++++ b/loader/mtkloader.c
+@@ -3199,6 +3199,131 @@ static int boot_choice(void)
+ 	return xnu;
+ }
+ 
++/*
++ * The UEFI firmware (the TB375FC UEFI FD of UniXNU/Mu-Silicium), once, when Android left
++ * "HAKIOS:BOOT-UEFI" in the pmsg zone (as for XNU above). chainboot.py --uefi puts the FD in the
++ * boot image as "UEFD" {u32 magic, u32 size, u64 base} + the FD: at res3 when there is no XNU payload,
++ * else right after it (16-aligned). The FD runs at its base, where this program runs (0x40000000 on
++ * the MT6897), so uefi_stub (start.S) is copied to the board's chain_stub address with a parameter
++ * block, moves the FD down over us and enters it with LK's registers and SCTLR/VBAR (lk_entry), as
++ * LK entered it through BootShim. The flags are gone by then: a hang and a long press on power come
++ * back here with none, and Android starts.
++ */
++#define UEFI_MAGIC          0x44464555u /* "UEFD" */
++#define UEFI_PARAMS_OFF     0x400u      /* the parameter block, after the stub at CHAIN_STUB_PA */
++#define UEFI_PARAMS_LEN     0x60u
++
++struct uefi_header {
++	uint32_t magic;
++	uint32_t size;
++	uint64_t base;
++};
++
++extern char uefi_stub[], uefi_stub_end[];
++extern uint64_t lk_entry[8];    /* start.S: LK's x0..x3, DAIF, SP, SCTLR, VBAR */
++
++static const char boot_uefi_flag[] = "HAKIOS:BOOT-UEFI";
++
++static const struct uefi_header *uefi_find(void)
++{
++	const volatile uint64_t *hdr = (const volatile uint64_t *)_start;
++	uint64_t off = hdr[6]; /* res3 */
++
++	if (off == 0 || (off & 15)) {
++		return NULL;
++	}
++	const volatile struct payload_header *ph = (const volatile struct payload_header *)((uint64_t)_start + off);
++	if (ph->magic == PAYLOAD_MAGIC) {
++		off += (sizeof(struct payload_header) + ph->size + 15) & ~15ULL;
++	}
++	const volatile struct uefi_header *uh = (const volatile struct uefi_header *)((uint64_t)_start + off);
++	if (uh->magic != UEFI_MAGIC || off + sizeof(*uh) + uh->size > hdr[2]) { /* image_size covers it */
++		return NULL;
++	}
++	return (const struct uefi_header *)uh;
++}
++
++static int ranges_meet(uint64_t a, uint64_t alen, uint64_t b, uint64_t blen)
++{
++	return a < b + blen && b < a + alen;
++}
++
++static void boot_uefi(void)
++{
++	const struct uefi_header *uh = uefi_find();
++	uint64_t screen = fbc.base;
++	const char *why = NULL;
++
++	fbc.base = 0;
++	dbg_puts("boot: UEFI (requested)\n");
++	fbc.base = screen;
++	if (!uh) {
++		out("boot: no UEFI FD in this image (chainboot.py --uefi): Android\n");
++		return;
++	}
++	uint64_t src = (uint64_t)(uh + 1), dst = uh->base, len = uh->size;
++	uint64_t stub_len = (uint64_t)(uefi_stub_end - uefi_stub);
++	if (len == 0 || ((src | dst | len) & 15)) {
++		why = "is not 16-aligned";
++	} else if (dst > src) {
++		why = "has its base above where it is";
++	} else if (stub_len > UEFI_PARAMS_OFF || ranges_meet(CHAIN_STUB_PA, UEFI_PARAMS_OFF + UEFI_PARAMS_LEN, dst, len) ||
++	    ranges_meet(CHAIN_STUB_PA, UEFI_PARAMS_OFF + UEFI_PARAMS_LEN, src, len)) {
++		why = "meets the copy stub";
++	} else if (ranges_meet(dst, len, RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE) || ranges_meet(dst, len, RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE) ||
++	    ranges_meet(dst, len, lk_entry[0], 1)) {
++		why = "would overwrite ramoops or LK's device tree";
++	}
++	if (why) {
++		out("boot: the UEFI FD ");
++		out(why);
++		out(": Android\n");
++		return;
++	}
++	out("UEFI: FD ");
++	out_hex(len);
++	out(" bytes at ");
++	out_hex(src);
++	out(" -> ");
++	out_hex(dst);
++	out(", x0 ");
++	out_hex(lk_entry[0]);
++	out(" SCTLR ");
++	out_hex(lk_entry[6]);
++	out(" VBAR ");
++	out_hex(lk_entry[7]);
++	out("\n");
++	fb_rect(0, 600, PANEL_W, 160, 0xff000000u);
++	fbc.scale = 3;
++	fbc.x = 48;
++	fbc.y = 640;
++	fbc.fg = 0xff40c0ffu;
++	for (const char *c = "Booting UEFI"; *c; c++) {
++		fbcon_putc(*c);
++	}
++	fbc.scale = 1;
++	fbc.fg = 0xffffffffu;
++	dbg_delay_ms(1000);
++
++	marker_set(0);
++	volatile uint32_t *d = (volatile uint32_t *)CHAIN_STUB_PA;
++	const volatile uint32_t *s = (const volatile uint32_t *)uefi_stub;
++	for (uint64_t i = 0; i < stub_len / 4; i++) {
++		d[i] = s[i];
++	}
++	volatile uint64_t *p = (volatile uint64_t *)(CHAIN_STUB_PA + UEFI_PARAMS_OFF);
++	p[0] = dst;
++	p[1] = src;
++	p[2] = len;
++	for (int i = 0; i < 8; i++) {
++		p[3 + i] = lk_entry[i];  /* x0..x3, DAIF, SP, SCTLR, VBAR */
++	}
++	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
++	void (*stub)(uint64_t) = (void *)CHAIN_STUB_PA;
++	stub(CHAIN_STUB_PA + UEFI_PARAMS_OFF);
++	__builtin_unreachable();
++}
++
+ #if GPU_PROBE
+ #include "mtkpwrap.h"
+ #include "mtkmali.h"
+@@ -3604,6 +3729,11 @@ void mtkloader_main(uint64_t dtb)
+ 	wdt_disable();
+ 	chain_android();
+ #endif
++	if (pmsg_take(boot_uefi_flag, sizeof(boot_uefi_flag) - 1)) {
++		(void)xnu_requested();  /* one request at a time: after the UEFI, whatever happens, Android */
++		boot_uefi();            /* returns only when it cannot start the FD: Android, as below */
++		chain_android();
++	}
+ 	if (!boot_choice()) {
+ 		chain_android();
+ 	}
+diff --git a/loader/start.S b/loader/start.S
+index f6a28c7..d8bb58c 100644
+--- a/loader/start.S
++++ b/loader/start.S
+@@ -7,6 +7,9 @@
+ .global jump_to_kernel
+ .global chain_stub
+ .global chain_stub_end
++.global uefi_stub
++.global uefi_stub_end
++.global lk_entry
+ .global xnu_return_stub
+ .global psci_system_reset
+ .global psci_cpu_on
+@@ -30,8 +33,30 @@ _start:
+     .word   0
+ 
+ primary_entry:
++    /*
++     * What LK handed over, before anything here changes it (lk_entry, below): x0..x3, DAIF, SP,
++     * SCTLR and VBAR of this EL. The UEFI firmware is entered with exactly these again
++     * (uefi_stub), as it was when LK started it directly through its BootShim.
++     */
++    mrs     x16, daif
+     msr     daifset, #0xf
+     mov     x19, x0
++    adrp    x17, lk_entry
++    add     x17, x17, :lo12:lk_entry
++    stp     x0, x1, [x17]
++    stp     x2, x3, [x17, #16]
++    mov     x18, sp
++    stp     x16, x18, [x17, #32]
++    mrs     x1, CurrentEL
++    lsr     x1, x1, #2
++    cmp     x1, #2
++    b.ne    43f
++    mrs     x2, sctlr_el2
++    mrs     x3, vbar_el2
++    b       44f
++43: mrs     x2, sctlr_el1
++    mrs     x3, vbar_el1
++44: stp     x2, x3, [x17, #48]
+ 
+     /* The instruction cache on (SCTLR.I; allowed with the MMU off). MT6897's LK leaves it off, and
+      * code fetched instruction by instruction from DRAM runs a hundred times slower. */
+@@ -175,6 +200,68 @@ chain_stub:
+     br      x4
+ chain_stub_end:
+ 
++/*
++ * uefi_stub(params): copy the UEFI firmware (FD) down to its base over this program and enter it
++ * as LK entered it through its BootShim. C copies the stub and its parameter block out of the way
++ * first (mtkloader.c boot_uefi); position independent, no stack. The block, 8-byte words:
++ *   0 dst (the FD's base = its entry), 8 src, 16 len (a multiple of 16; src, dst 16-aligned),
++ *   24..48 LK's x0..x3, 56 DAIF, 64 SP, 72 SCTLR, 80 VBAR (lk_entry, of the EL we run at).
++ * The destination's D-cache lines are cleaned and invalidated before the copy (none of LK's can be
++ * written back over it later) and cleaned to the point of coherency after it, as BootShim does;
++ * then SCTLR and VBAR are LK's again (the I-cache as LK left it), the I-cache invalidated, and
++ * DAIF, SP and x0..x3 LK's when it branches. Same EL: nothing is changed at EL2.
++ */
++uefi_stub:
++    mov     x9, x0
++    ldp     x1, x2, [x9]            /* dst, src */
++    ldr     x3, [x9, #16]           /* len */
++    mrs     x10, ctr_el0
++    ubfx    x10, x10, #16, #4
++    mov     x11, #4
++    lsl     x10, x11, x10           /* the smallest D-cache line */
++    sub     x11, x10, #1
++    bic     x12, x1, x11
++    add     x13, x1, x3
++1:  dc      civac, x12
++    add     x12, x12, x10
++    cmp     x12, x13
++    b.lo    1b
++    dsb     sy
++2:  ldp     x4, x5, [x2], #16       /* forward: dst is below src, the copy never overtakes its reads */
++    stp     x4, x5, [x1], #16
++    subs    x3, x3, #16
++    b.hi    2b
++    dsb     sy
++    ldr     x1, [x9]
++    bic     x12, x1, x11
++3:  dc      cvac, x12
++    add     x12, x12, x10
++    cmp     x12, x13
++    b.lo    3b
++    dsb     sy
++    ldp     x4, x5, [x9, #72]       /* LK's SCTLR and VBAR */
++    mrs     x6, CurrentEL
++    lsr     x6, x6, #2
++    cmp     x6, #2
++    b.ne    4f
++    msr     sctlr_el2, x4
++    msr     vbar_el2, x5
++    b       5f
++4:  msr     sctlr_el1, x4
++    msr     vbar_el1, x5
++5:  isb
++    ic      iallu
++    dsb     sy
++    isb
++    ldp     x4, x5, [x9, #56]       /* LK's DAIF and SP */
++    mov     sp, x5
++    ldr     x16, [x9]
++    ldp     x0, x1, [x9, #24]
++    ldp     x2, x3, [x9, #40]
++    msr     daif, x4
++    br      x16
++uefi_stub_end:
++
+ /*
+  * XNU comes back here (loader_stub_slot[1], see xnu/files/osfmk/arm64/loader_return.c): after a
+  * panic or an orderly end with the MMU on and this page mapped 1:1, or from its early exception
+@@ -417,3 +504,9 @@ mtk_vectors:
+     vec 0x680
+     vec 0x700
+     vec 0x780
++
++/* LK's x0..x3, DAIF, SP, SCTLR and VBAR at entry (primary_entry); in .data, so the BSS clear keeps them */
++    .section .data
++    .balign 16
++lk_entry:
++    .space  64
+diff --git a/tests/chainboot_test.py b/tests/chainboot_test.py
+index 0990504..0800a82 100755
+--- a/tests/chainboot_test.py
++++ b/tests/chainboot_test.py
+@@ -48,7 +48,7 @@ def boot_v4(kernel, ramdisk, cmdline=b'bootopt=64S3,32N2,64N2', signature=b''):
+ 
+ 
+ class Chainboot(unittest.TestCase):
+-    def run_chain(self, boot, payload=b'', env=None):
++    def run_chain(self, boot, payload=b'', env=None, uefi=None, extra=()):
+         with tempfile.TemporaryDirectory() as tmp:
+             tmp = Path(tmp)
+             (tmp / 'boot.img').write_bytes(boot)
+@@ -58,6 +58,10 @@ class Chainboot(unittest.TestCase):
+             if payload:
+                 (tmp / 'payload.bin').write_bytes(payload)
+                 args.append(str(tmp / 'payload.bin'))
++            if uefi is not None:
++                (tmp / 'uefi.fd').write_bytes(uefi)
++                args += ['--uefi', str(tmp / 'uefi.fd')]
++            args += list(extra)
+             r = subprocess.run(args, capture_output=True, text=True, env=env)
+             out = (tmp / 'out.img').read_bytes() if (tmp / 'out.img').exists() else None
+             return r, out, prog
+@@ -140,6 +144,43 @@ class Chainboot(unittest.TestCase):
+         self.assertEqual(kernel[:2], b'\x1f\x8b')
+         self.check_blob(gzip.decompress(kernel), prog, image, b'')
+ 
++    @staticmethod
++    def fake_fd(size=0x2000):
++        fd = bytearray(b'\x5a' * size)
++        fd[0x28:0x2c] = b'_FVH'
++        return bytes(fd)
++
++    def test_uefi_alone_at_res3(self):
++        """--uefi with no XNU payload: "UEFD" {size, base} + the FD at res3 (mtkloader.c uefi_find)."""
++        image = arm64_image(0x9000, 0x20000, 0x33)
++        fd = self.fake_fd()
++        r, out, prog = self.run_chain(boot_v4(gzip.compress(image), b''), uefi=fd)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        blob = gzip.decompress(out[4096:4096 + struct.unpack_from('<I', out, 8)[0]])
++        container = struct.pack('<IIQ', 0x44464555, len(fd), 0x40000000) + fd
++        self.check_blob(blob, prog, image, container)
++
++    def test_uefi_after_xnu_payload(self):
++        """--uefi with an XNU payload: the payload at res3, the UEFD container right after it, 16-aligned."""
++        image = arm64_image(0x9000, 0x20000, 0x34)
++        fd = self.fake_fd()
++        xnup = struct.pack('<II', 0x50554E58, 1001) + b'x' * 1001
++        r, out, prog = self.run_chain(boot_v4(gzip.compress(image), b''), xnup, uefi=fd, extra=['--uefi-base', '0x41000000'])
++        self.assertEqual(r.returncode, 0, r.stderr)
++        blob = gzip.decompress(out[4096:4096 + struct.unpack_from('<I', out, 8)[0]])
++        res3 = struct.unpack_from('<Q', blob, 0x30)[0]
++        self.assertEqual(blob[res3:res3 + len(xnup)], xnup)
++        at = res3 + ((8 + 1001 + 15) & ~15)
++        self.assertEqual(blob[at:at + 16], struct.pack('<IIQ', 0x44464555, len(fd), 0x41000000))
++        self.assertEqual(blob[at + 16:at + 16 + len(fd)], fd)
++        self.assertGreaterEqual(struct.unpack_from('<Q', blob, 0x10)[0], at + 16 + len(fd))
++
++    def test_uefi_not_a_firmware_volume_is_refused(self):
++        image = arm64_image(0x9000, 0x20000, 0x35)
++        r, _, _ = self.run_chain(boot_v4(gzip.compress(image), b''), uefi=b'\0' * 0x1000)
++        self.assertNotEqual(r.returncode, 0)
++        self.assertIn('_FVH', r.stderr)
++
+     def test_unknown_versions_and_bad_lz4_are_refused(self):
+         r, _, _ = self.run_chain(boot_v4(b'\x02\x21\x4c\x18' + b'\0' * 100, b''))
+         self.assertIn('LZ4', r.stderr)
+-- 
+2.43.0
+

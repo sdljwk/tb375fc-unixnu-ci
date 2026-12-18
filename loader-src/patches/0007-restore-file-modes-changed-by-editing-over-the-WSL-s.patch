@@ -1,0 +1,32 @@
+From d6291e0fec0bf322b009eb6e6c2e2722ebba0080 Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 01:21:05 +0900
+Subject: [PATCH 07/11] restore file modes changed by editing over the WSL
+ share
+
+---
+ loader/build_flashed.py | 0
+ loader/chainboot.py     | 0
+ tests/run.sh            | 0
+ tests/tools_test.py     | 0
+ 4 files changed, 0 insertions(+), 0 deletions(-)
+ mode change 100755 => 100644 loader/build_flashed.py
+ mode change 100755 => 100644 loader/chainboot.py
+ mode change 100644 => 100755 tests/run.sh
+ mode change 100644 => 100755 tests/tools_test.py
+
+diff --git a/loader/build_flashed.py b/loader/build_flashed.py
+old mode 100755
+new mode 100644
+diff --git a/loader/chainboot.py b/loader/chainboot.py
+old mode 100755
+new mode 100644
+diff --git a/tests/run.sh b/tests/run.sh
+old mode 100644
+new mode 100755
+diff --git a/tests/tools_test.py b/tests/tools_test.py
+old mode 100644
+new mode 100755
+-- 
+2.43.0
+

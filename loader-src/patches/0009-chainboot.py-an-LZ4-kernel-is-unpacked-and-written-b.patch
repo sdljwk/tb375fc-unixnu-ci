@@ -1,0 +1,80 @@
+From f9e9835d0513cf26fedfa462692aed006f1849da Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 03:35:37 +0900
+Subject: [PATCH 09/11] chainboot.py: an LZ4 kernel is unpacked and written
+ back as gzip
+
+The MT6897 tablet's stock boot image carries its GKI kernel (6.1.78) as legacy
+LZ4. chainboot.py now unpacks it with the lz4 tool and writes the new kernel as
+gzip, which the same LK takes (LineageOS boots its Image.gz on it). Tested with
+a made-up LZ4 image (tests/chainboot_test.py) and, by hand, with the tablet's
+real boot_a readback: the stock Image comes out whole behind the loader.
+---
+ loader/chainboot.py     | 12 ++++++++++--
+ tests/chainboot_test.py | 18 +++++++++++++++++-
+ 2 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/loader/chainboot.py b/loader/chainboot.py
+index ab22fab..4aa8e9e 100644
+--- a/loader/chainboot.py
++++ b/loader/chainboot.py
+@@ -27,6 +27,7 @@ import gzip
+ import hashlib
+ import os
+ import struct
++import subprocess
+ import sys
+ 
+ CHAIN_OFFSET = 0x40000
+@@ -105,8 +106,15 @@ def main():
+ 
+     gz = kernel[:2] == b'\x1f\x8b'
+     if kernel[:4] in (b'\x02\x21\x4c\x18', b'\x04\x22\x4d\x18'):
+-        raise SystemExit(f'{src}: the kernel is LZ4: decompress it first (lz4 -d) and give an image with a gzip or plain Image')
+-    image = gzip.decompress(kernel) if gz else kernel
++        # LZ4 (the stock kernel of the MT6897 tablet is legacy LZ4): unpacked with the lz4 tool, and the new
++        # kernel written as gzip, which the same LK takes (LineageOS boots its Image.gz there)
++        try:
++            image = subprocess.run(['lz4', '-dc'], input=kernel, capture_output=True, check=True).stdout
++        except (OSError, subprocess.CalledProcessError) as e:
++            raise SystemExit(f'{src}: the kernel is LZ4 and the lz4 tool could not unpack it ({e}): apt install lz4')
++        gz = True
++    else:
++        image = gzip.decompress(kernel) if gz else kernel
+     assert image[0x38:0x3c] == b'ARM\x64', 'Android kernel is not an arm64 Image'
+     linux_image_size = struct.unpack_from('<Q', image, 0x10)[0]
+ 
+diff --git a/tests/chainboot_test.py b/tests/chainboot_test.py
+index cb6fc6b..0990504 100755
+--- a/tests/chainboot_test.py
++++ b/tests/chainboot_test.py
+@@ -125,9 +125,25 @@ class Chainboot(unittest.TestCase):
+         self.assertNotEqual(r.returncode, 0)
+         self.assertIn('more than the 4096 of the boot partition', r.stderr)
+ 
+-    def test_lz4_and_unknown_versions_are_refused(self):
++    def test_v4_lz4_kernel_becomes_gzip(self):
++        """The MT6897 tablet's stock kernel is legacy LZ4: unpacked with the lz4 tool, written back as gzip."""
++        import shutil
++        if not shutil.which('lz4'):
++            self.skipTest('no lz4 tool on this machine')
++        image = arm64_image(0x9000, 0x20000, 0x44)
++        lz = subprocess.run(['lz4', '-l', '-c'], input=image, capture_output=True, check=True).stdout
++        self.assertEqual(lz[:4], b'\x02\x21\x4c\x18')
++        r, out, prog = self.run_chain(boot_v4(lz, b''))
++        self.assertEqual(r.returncode, 0, r.stderr)
++        ksize = struct.unpack_from('<I', out, 8)[0]
++        kernel = out[4096:4096 + ksize]
++        self.assertEqual(kernel[:2], b'\x1f\x8b')
++        self.check_blob(gzip.decompress(kernel), prog, image, b'')
++
++    def test_unknown_versions_and_bad_lz4_are_refused(self):
+         r, _, _ = self.run_chain(boot_v4(b'\x02\x21\x4c\x18' + b'\0' * 100, b''))
+         self.assertIn('LZ4', r.stderr)
++        self.assertNotEqual(r.returncode, 0)
+         bad = bytearray(boot_v4(gzip.compress(arm64_image(0x8000, 0x10000, 1)), b''))
+         struct.pack_into('<I', bad, 40, 1)
+         r, _, _ = self.run_chain(bytes(bad))
+-- 
+2.43.0
+

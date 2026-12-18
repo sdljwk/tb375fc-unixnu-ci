@@ -1,0 +1,181 @@
+From b32a4b739c6f774887dc4fb51eca1e21d8f29135 Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 01:18:41 +0900
+Subject: [PATCH 05/11] fbdiag: the probes a new chip needs (MT6897), runs
+ where LK puts it
+
+fbdiag, the first program a port runs, now also reports ID_AA64PFR0, HCR_EL2
+and ICC_SRE_EL2 when entered at EL2 (else ICC_SRE_EL1), GICD PIDR2/TYPER and
+GICR0 TYPER (VLPIS: redistributor frames of 0x40000 or 0x20000), and the second
+display pipe's layer 0 (disp1_ovl0) where the SoC has one. Read-only.
+Like the loader it is position independent and chains Android's Image to where
+it runs. build.sh/build_fbdiag.sh: link line tidied.
+---
+ loader/build.sh         |  3 ++-
+ loader/build_fbdiag.sh  |  6 ++++-
+ loader/build_flashed.py |  0
+ loader/fbdiag.c         | 54 ++++++++++++++++++++++++++++++++++++++++-
+ loader/fbdiag_start.S   | 24 ++++++++++++++++++
+ loader/mtkloader.c      |  2 +-
+ 6 files changed, 85 insertions(+), 4 deletions(-)
+ mode change 100644 => 100755 loader/build_flashed.py
+
+diff --git a/loader/build.sh b/loader/build.sh
+index 4857012..2253079 100755
+--- a/loader/build.sh
++++ b/loader/build.sh
+@@ -46,6 +46,7 @@ LOAD=$(sed -n 's/^#define HAKIOS_LOADER_KERNEL_LOAD *\(0x[0-9a-f]*\)ULL$/\1/p' "
+ clang "${CFLAGS[@]}" "$@" -c "$HERE/start.S" -o "$OUT/start.o"
+ clang "${CFLAGS[@]}" "$@" -c "$HERE/mtkloader.c" -o "$OUT/mtkloader.o"
+ # position independent (start.S relocates itself): LK may place a GKI kernel elsewhere than kernel_load
+-"${LLD[@]}" --defsym=KERNEL_LOAD="$LOAD" -T "$HERE/link.ld" -pie --no-dynamic-linker --apply-dynamic-relocs -z notext -z norelro 	"$OUT/start.o" "$OUT/mtkloader.o" -o "$OUT/mtkloader.elf"
++"${LLD[@]}" --defsym=KERNEL_LOAD="$LOAD" -T "$HERE/link.ld" -pie --no-dynamic-linker --apply-dynamic-relocs -z notext \
++	-z norelro "$OUT/start.o" "$OUT/mtkloader.o" -o "$OUT/mtkloader.elf"
+ "${LLVM_OBJCOPY:-llvm-objcopy}" -O binary "$OUT/mtkloader.elf" "$OUT/mtkloader.bin"
+ echo "build.sh: $BOARD: $(wc -c < "$OUT/mtkloader.bin" | tr -d ' ') bytes in build/loader/mtkloader.bin"
+diff --git a/loader/build_fbdiag.sh b/loader/build_fbdiag.sh
+index b7d14c9..d55848e 100755
+--- a/loader/build_fbdiag.sh
++++ b/loader/build_fbdiag.sh
+@@ -11,10 +11,14 @@ BOARD=${HAKIOS_BOARD:-$("$ROOT/tools/boards.py" which)}
+ PLATFORM=$ROOT/build/boards/$BOARD
+ if [ -x "$ROOT/build/zig/zig" ]; then LLD=("$ROOT/build/zig/zig" ld.lld); else LLD=(ld.lld); fi
+ CFLAGS=(--target=aarch64-linux-gnu -ffreestanding -nostdlib -fno-builtin -mgeneral-regs-only -mstrict-align -O2 -Wall -Wextra
++	-fpie -fvisibility=hidden
+ 	-I"$PLATFORM" -I"$OUT")
+ LOAD=$(sed -n 's/^#define HAKIOS_LOADER_KERNEL_LOAD *\(0x[0-9a-f]*\)ULL$/\1/p' "$PLATFORM/hakios_platform.h")
+ clang "${CFLAGS[@]}" -c "$HERE/fbdiag_start.S" -o "$OUT/fbdiag_start.o"
+ clang "${CFLAGS[@]}" -c "$HERE/fbdiag.c" -o "$OUT/fbdiag.o"
+-"${LLD[@]}" --defsym=KERNEL_LOAD="$LOAD" -T "$HERE/link.ld" --oformat binary "$OUT/fbdiag_start.o" "$OUT/fbdiag.o" -o "$OUT/fbdiag.bin"
++# position independent, as the loader: LK may place a GKI kernel elsewhere than kernel_load
++"${LLD[@]}" --defsym=KERNEL_LOAD="$LOAD" -T "$HERE/link.ld" -pie --no-dynamic-linker --apply-dynamic-relocs -z notext \
++	-z norelro "$OUT/fbdiag_start.o" "$OUT/fbdiag.o" -o "$OUT/fbdiag.elf"
++"${LLVM_OBJCOPY:-llvm-objcopy}" -O binary "$OUT/fbdiag.elf" "$OUT/fbdiag.bin"
+ BOOT=${ANDROID_BOOT:-$ROOT/backup/boot_a_magisk.img}
+ python3 "$HERE/chainboot.py" "$BOOT" "$OUT/fbdiag.bin" "$OUT/fbdiag.img"
+diff --git a/loader/build_flashed.py b/loader/build_flashed.py
+old mode 100644
+new mode 100755
+diff --git a/loader/fbdiag.c b/loader/fbdiag.c
+index b1b1bc6..350fbc4 100644
+--- a/loader/fbdiag.c
++++ b/loader/fbdiag.c
+@@ -15,7 +15,7 @@
+  * and started, so Android boots as usual and its ramoops keeps this report.
+  */
+ #define CHAIN_OFFSET  0x40000u
+-#define KERNEL_PA     HAKIOS_LOADER_KERNEL_LOAD
++#define KERNEL_PA     ((uint64_t)(uintptr_t)_start)   /* where LK put us (fbdiag_start.S relocates) */
+ #define STUB_PA       HAKIOS_LOADER_CHAIN_STUB
+ 
+ extern char _start[];
+@@ -51,6 +51,58 @@ static void report_sysregs(void)
+ 	dbg_puts(" CNTFRQ=");
+ 	dbg_dec(dbg_freq());
+ 	dbg_putc('\n');
++
++	/*
++	 * What a new chip's port needs to know before XNU runs on it (MT6897 first): who owns EL2 and
++	 * what it traps, whether EL1 may use the GIC's system registers, the CPU's features, and the
++	 * GIC's architecture and redistributor frames (GICR_TYPER.VLPIS 1: GICv4 frames of 0x40000).
++	 * Read-only; only registers of the current EL and the GIC's ID/type registers.
++	 */
++	uint64_t pfr0, sre = 0;
++	__asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
++	dbg_puts("ID_AA64PFR0=");
++	dbg_hex(pfr0, 16);
++	if (el == 2) {
++		uint64_t hcr, sre2;
++		__asm__ volatile("mrs %0, hcr_el2" : "=r"(hcr));
++		__asm__ volatile("mrs %0, S3_4_C12_C9_5" : "=r"(sre2));  /* ICC_SRE_EL2 */
++		dbg_puts(" HCR_EL2=");
++		dbg_hex(hcr, 16);
++		dbg_puts(" ICC_SRE_EL2=");
++		dbg_hex(sre2, 2);
++	} else {
++		__asm__ volatile("mrs %0, S3_0_C12_C12_5" : "=r"(sre));  /* ICC_SRE_EL1 */
++		dbg_puts(" ICC_SRE_EL1=");
++		dbg_hex(sre, 2);
++	}
++	dbg_putc('\n');
++	uint32_t gicd_pidr2 = rd32(HAKIOS_SOC_GIC_DIST + 0xffe8);
++	uint32_t gicd_typer = rd32(HAKIOS_SOC_GIC_DIST + 0x0004);
++	uint64_t gicr0 = HAKIOS_SOC_GIC_REDIST;
++	uint32_t gicr_typer_lo = rd32(gicr0 + 0x8), gicr_typer_hi = rd32(gicr0 + 0xc);
++	dbg_puts("GICD PIDR2=");
++	dbg_hex(gicd_pidr2, 8);
++	dbg_puts(" (GICv");
++	dbg_dec((gicd_pidr2 >> 4) & 0xf);
++	dbg_puts(") TYPER=");
++	dbg_hex(gicd_typer, 8);
++	dbg_puts("\nGICR0 TYPER=");
++	dbg_hex(gicr_typer_hi, 8);
++	dbg_hex(gicr_typer_lo, 8);
++	dbg_puts(gicr_typer_lo & 2 ? " VLPIS: frames of 0x40000" : " no VLPIS: frames of 0x20000");
++	dbg_putc('\n');
++#ifdef HAKIOS_SOC_DISP1_OVL0
++	/* a dual-DSI panel's second pipe: which buffer and pitch does it scan? */
++	dbg_puts("OVL1(pipe 1) L0_ADDR=");
++	dbg_hex(rd32(HAKIOS_SOC_DISP1_OVL0 + OVL_L0_ADDR), 8);
++	dbg_puts(" L0_PITCH=");
++	dbg_hex(rd32(HAKIOS_SOC_DISP1_OVL0 + OVL_L0_PITCH) & 0xffff, 4);
++	dbg_puts(" L0_CON=");
++	dbg_hex(rd32(HAKIOS_SOC_DISP1_OVL0 + OVL_L0_CON), 8);
++	dbg_puts(" SRC_CON=");
++	dbg_hex(rd32(HAKIOS_SOC_DISP1_OVL0 + OVL_SRC_CON), 8);
++	dbg_putc('\n');
++#endif
+ }
+ 
+ static void bar(uint32_t y, uint32_t color, const char *label)
+diff --git a/loader/fbdiag_start.S b/loader/fbdiag_start.S
+index 157be53..a6d70d8 100644
+--- a/loader/fbdiag_start.S
++++ b/loader/fbdiag_start.S
+@@ -22,6 +22,30 @@ entry:
+     msr     daifset, #0xf
+     mov     x19, x0
+ 
++    /* run where LK put us: position independent, as the loader (start.S) */
++    adr     x20, _start
++    ldr     x21, =_start
++    sub     x22, x20, x21
++    cbz     x22, 30f
++    adrp    x1, __rela_start
++    add     x1, x1, :lo12:__rela_start
++    adrp    x2, __rela_end
++    add     x2, x2, :lo12:__rela_end
++21: cmp     x1, x2
++    b.hs    22f
++    ldp     x3, x4, [x1], #16
++    ldr     x5, [x1], #8
++    cmp     w4, #1027               /* R_AARCH64_RELATIVE */
++    b.ne    21b
++    add     x5, x5, x22
++    str     x5, [x3, x22]
++    b       21b
++22: dsb     sy
++    ic      iallu
++    dsb     sy
++    isb
++30:
++
+     mrs     x1, CurrentEL
+     lsr     x1, x1, #2
+     adrp    x2, fbdiag_vectors
+diff --git a/loader/mtkloader.c b/loader/mtkloader.c
+index d709362..4c83a3c 100644
+--- a/loader/mtkloader.c
++++ b/loader/mtkloader.c
+@@ -421,7 +421,7 @@ static uint32_t marker_get(void)
+ }
+ 
+ /* append PREFIX and V in hexadecimal to the NUL-terminated LINE of SIZE bytes, if it fits */
+-static void cmdline_append_hex(char *line, size_t size, const char *prefix, uint64_t v)
++static void __attribute__((unused)) cmdline_append_hex(char *line, size_t size, const char *prefix, uint64_t v)
+ {
+ 	size_t n = 0, need = 0;
+ 	char digits[16];
+-- 
+2.43.0
+

@@ -1,0 +1,50 @@
+From 21b3e32180c5ece3132ccfab624b8ce79704b943 Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 06:36:22 +0900
+Subject: [PATCH 11/11] loader: no UART unless the SoC file has one; watchdog
+ keeps DRAM for the rescue
+
+On the TB375FC the loader's Android path stopped: every line it printed went
+through uart_putc, which polls uart0 (0x11001000), off on this tablet
+(mtk_printk_ctrl.disable_uart=1). uart_putc now returns at once unless the SoC
+file's uart_console is true (MT6897: false). Reproduced and checked in QEMU with
+uart0 at an address with nothing behind it (scripts of the port project).
+
+The XNU_WDT_SECONDS watchdog sets DDR_RESERVE (0x80) as fbdiag's did, which
+reset the tablet: DRAM is kept, so the next boot can rescue XNU's log.
+---
+ loader/mtkloader.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/loader/mtkloader.c b/loader/mtkloader.c
+index 4c83a3c..ec7036f 100644
+--- a/loader/mtkloader.c
++++ b/loader/mtkloader.c
+@@ -356,6 +356,12 @@ int strcmp(const char *s1, const char *s2)
+ static void uart_putc(char c)
+ {
+ 	uint32_t timeout = 20000;
++
++	/* Only where the SoC file says there is a UART to write to. On the TB375FC (MT6897) uart0 is off
++	 * (mtk_printk_ctrl.disable_uart=1): touching it stopped the loader before Android (2026-11-28). */
++	if (!HAKIOS_SOC_UART_CONSOLE) {
++		return;
++	}
+ 	while (!(rd32(UART0_BASE + 0x14) & 0x20) && --timeout) {
+ 	}
+ 	wr32(UART0_BASE, (uint8_t)c);
+@@ -2487,7 +2493,10 @@ static void __attribute__((noreturn)) run_xnu(void)
+ 		marker_set(MARK_RUNNING);
+ 		wr32(TOPRGU_LENGTH, ((t * 32768u / 512u) << 5) | 0x8u);
+ 		wr32(TOPRGU_RESTART, TOPRGU_RESTART_KEY);
+-		wr32(TOPRGU_MODE, TOPRGU_MODE_KEY | 0x1u);
++		/* EN, and DDR_RESERVE (0x80): DRAM is kept through the reset, so the next boot can rescue XNU's
++		 * log (rescue_log). On the TB375FC this watchdog does reset the tablet (LK's log: wdt_isr, then
++		 * "abnormal boot ... wdt_status"), and the request taken from pmsg is gone: Android comes up. */
++		wr32(TOPRGU_MODE, TOPRGU_MODE_KEY | 0x80u | 0x1u);
+ 		out("watchdog: back to Android in ");
+ 		out_dec(t);
+ 		out(" s\n");
+-- 
+2.43.0
+

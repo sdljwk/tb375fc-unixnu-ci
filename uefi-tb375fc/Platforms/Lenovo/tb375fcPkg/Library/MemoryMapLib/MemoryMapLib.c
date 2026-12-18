@@ -54,8 +54,8 @@
 //
 #define TB375FC_PAYLOAD_BASE       0x40800150ULL
 #define TB375FC_PAYLOAD_RESERVED   0x40800000ULL
-#define TB375FC_PAYLOAD_SIZE       0x06400000ULL
-#define TB375FC_PAYLOAD_END        0x46C01000ULL
+#define TB375FC_PAYLOAD_SIZE       0x03E00000ULL
+#define TB375FC_PAYLOAD_END        0x44601000ULL
 
 STATIC
 EFI_MEMORY_REGION_DESCRIPTOR
@@ -79,9 +79,9 @@ gMemoryDescriptor[] = {
   // sort step needs. Their real extent is FD_BASE .. 0x47c00000, whatever the
   // configured FD size is.
   {"UEFI FD",            0x40000000, 0x00800000, AddMem, SYS_MEM, SYS_MEM_CAP, BsCode, WRITE_BACK},    // FD_BASE / FD_SIZE
-  {"Payload",            0x40800000, 0x06401000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // payload FAT volume, 0x40800150..0x46c00150
-  {"UEFI Stack",         0x46C01000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},    // PcdCPUCoresStackBase
-  {"DXE Heap",           0x46C41000, 0x00FBF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},    // stack end .. 0x47c00000
+  {"Payload",            0x40800000, 0x03E01000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // payload FAT volume, 0x40800150..0x44600150
+  {"UEFI Stack",         0x44601000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},    // PcdCPUCoresStackBase
+  {"DXE Heap",           0x44641000, 0x035BF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},    // stack end .. 0x47c00000
   {"DDR Kernel Tail",    0x47C00000, 0x00080000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x47c00000-0x47c7ffff
   // LK DTB + tags. E3: dtb_addr 0x47c80000, dt payload 411812 bytes.
   // E1: "47c80000-47d15fff : reserved". The entry spans the whole 4 MiB LK
@@ -106,10 +106,9 @@ gMemoryDescriptor[] = {
 
   // 0x48a00000-0x6fffdfff (System RAM, E1) up to the LK ramdisk window
   {"DDR Mid 2",          0x48A00000, 0x1E500000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x48a00000-0x66efffff
-  // LK boot ramdisk. E2 /chosen: linux,initrd-start 0x66f00000,
-  // linux,initrd-end 0x68b246ed; E3 ramdisk_addr 0x66f00000.
-  {"Boot Ramdisk",       0x66F00000, 0x04000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x66f00000-0x6aefffff
-  {"DDR Mid 3",          0x6AF00000, 0x04FFE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x6af00000-0x6fffdfff
+  // LK boot ramdisk / mtkloader UEPL LZMA payload window: 128 MiB at 0x66f00000..0x6eefffff.
+  {"Boot Ramdisk",       0x66F00000, 0x08000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x66f00000-0x6eefffff
+  {"DDR Mid 3",          0x6EF00000, 0x00FFE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x6ef00000-0x6fffdfff
 
   // 0x6fffe000-0x6fffefff (reserved, E1) - E2 mblock-12-security_dice_common
   {"Security Dice",      0x6FFFE000, 0x00001000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},

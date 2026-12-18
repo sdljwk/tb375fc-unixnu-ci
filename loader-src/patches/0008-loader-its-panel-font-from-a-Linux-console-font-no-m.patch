@@ -1,0 +1,130 @@
+From 466d19f730ce1f28dc2b86eb200ba931e3b4dc9b Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 01:37:41 +0900
+Subject: [PATCH 08/11] loader: its panel font from a Linux console font (no
+ macOS needed)
+
+tools/mkfont8x16.swift needs CoreText; off a Mac the loader's text on the panel
+was blank. tools/mkfont8x16_psf.py makes the same header from a PSF1/PSF2 8x16
+console font (default: console-setup's Lat15-Fixed16, X11 misc-fixed, public
+domain), through its Unicode table. loader/build.sh uses it when swift is not
+there, and makes the font again when an earlier build left the blank one.
+On a new phone with no UART and no log yet, the panel is the first place the
+loader (and fbdiag) can be read.
+---
+ loader/build.sh         |  5 ++-
+ tools/mkfont8x16_psf.py | 84 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 88 insertions(+), 1 deletion(-)
+ create mode 100755 tools/mkfont8x16_psf.py
+
+diff --git a/loader/build.sh b/loader/build.sh
+index 2253079..3a3072c 100755
+--- a/loader/build.sh
++++ b/loader/build.sh
+@@ -29,9 +29,12 @@ else
+ 	printf '%s\n' '#ifndef TOUCHFW_H' '#define TOUCHFW_H' '#include <stdint.h>' '#define TOUCH_FW_SIZE 0u' \
+ 		'#define TOUCH_FW_FLAG 0x0000u' 'static const uint8_t touch_fw[1] = { 0 };' '#endif' > "$OUT/touchfw.h"
+ fi
+-if [ ! -f "$OUT/font8x16.h" ]; then
++# (made again when it is missing or the blank one an earlier build left)
++if [ ! -f "$OUT/font8x16.h" ] || grep -q '{ { 0 } }' "$OUT/font8x16.h"; then
+ 	if [ "$(uname -s)" = Darwin ] && swift "$ROOT/tools/mkfont8x16.swift" > "$OUT/font8x16.h.new" 2>/dev/null; then
+ 		mv "$OUT/font8x16.h.new" "$OUT/font8x16.h"
++	elif python3 "$ROOT/tools/mkfont8x16_psf.py" > "$OUT/font8x16.h.new" 2>/dev/null; then
++		mv "$OUT/font8x16.h.new" "$OUT/font8x16.h"      # Linux: a console font (tools/mkfont8x16_psf.py)
+ 	else
+ 		rm -f "$OUT/font8x16.h.new"
+ 		echo "build.sh: no font could be made on this machine: the loader's text on the panel is blank (its log is whole)"
+diff --git a/tools/mkfont8x16_psf.py b/tools/mkfont8x16_psf.py
+new file mode 100755
+index 0000000..f33349f
+--- /dev/null
++++ b/tools/mkfont8x16_psf.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++"""The loader's 8x16 font from a Linux console font, where tools/mkfont8x16.swift (macOS) cannot run.
++
++  tools/mkfont8x16_psf.py [FONT.psf[.gz]] > build/loader/font8x16.h
++
++A PSF1 or PSF2 font of 8x16 glyphs, its Unicode table used where it has one. Without an argument the
++first of the console fonts below that is on this machine (Ubuntu/Debian: console-setup's, from the
++X11 "misc-fixed" family, which is in the public domain). Same output as the Swift tool: printable
++ASCII 0x20-0x7e, 16 rows each, the leftmost pixel in the top bit.
++"""
++import gzip
++import struct
++import sys
++from pathlib import Path
++
++CANDIDATES = [
++    '/usr/share/consolefonts/Lat15-Fixed16.psf.gz',
++    '/usr/share/consolefonts/Uni2-Fixed16.psf.gz',
++    '/usr/share/consolefonts/Lat15-VGA16.psf.gz',
++    '/usr/share/consolefonts/default8x16.psf.gz',
++    '/usr/share/kbd/consolefonts/default8x16.psfu.gz',
++]
++
++
++def load(path):
++    data = Path(path).read_bytes()
++    if data[:2] == b'\x1f\x8b':
++        data = gzip.decompress(data)
++    if data[:2] == b'\x36\x04':                                  # PSF1
++        mode, height = data[2], data[3]
++        count = 512 if mode & 1 else 256
++        width, size, offset = 8, height, 4
++        glyphs = [data[offset + i * size: offset + (i + 1) * size] for i in range(count)]
++        table = data[offset + count * size:] if mode & 2 else b''
++        umap = {}
++        if table:
++            at, glyph = 0, 0
++            while at + 1 < len(table) and glyph < count:
++                u, = struct.unpack_from('<H', table, at)
++                at += 2
++                if u == 0xffff:
++                    glyph += 1
++                elif u != 0xfffe:
++                    umap.setdefault(u, glyph)
++    elif data[:4] == b'\x72\xb5\x4a\x86':                        # PSF2
++        _, header, flags, count, size, height, width = struct.unpack_from('<7I', data, 4)
++        glyphs = [data[header + i * size: header + (i + 1) * size] for i in range(count)]
++        umap = {}
++        if flags & 1:
++            table, at, glyph = data[header + count * size:], 0, 0
++            while at < len(table) and glyph < count:
++                b = table[at]
++                if b == 0xff:
++                    glyph += 1
++                    at += 1
++                    continue
++                if b == 0xfe:
++                    at += 1
++                    continue
++                n = 1 if b < 0x80 else 2 if b < 0xe0 else 3 if b < 0xf0 else 4
++                umap.setdefault(ord(table[at:at + n].decode('utf-8', 'replace')), glyph)
++                at += n
++    else:
++        raise SystemExit(f'{path}: not a PSF font')
++    if (width, height) != (8, 16):
++        raise SystemExit(f'{path}: {width}x{height} glyphs, the loader wants 8x16')
++    return glyphs, umap
++
++
++def main():
++    path = sys.argv[1] if len(sys.argv) > 1 else next((p for p in CANDIDATES if Path(p).exists()), None)
++    if not path:
++        raise SystemExit('mkfont8x16_psf.py: no console font here (Debian/Ubuntu: apt install console-setup-linux)')
++    glyphs, umap = load(path)
++    print(f'/* Generated by tools/mkfont8x16_psf.py from {Path(path).name}: ASCII 0x20-0x7e, 8x16, MSB = left. */')
++    print('static const unsigned char font8x16[95][16] = {')
++    for code in range(0x20, 0x7f):
++        g = glyphs[umap.get(code, code)]
++        print('\t{ ' + ', '.join(f'0x{b:02x}' for b in g[:16]) + f' }},  /* {chr(code)!r} */')
++    print('};')
++
++
++if __name__ == '__main__':
++    main()
+-- 
+2.43.0
+

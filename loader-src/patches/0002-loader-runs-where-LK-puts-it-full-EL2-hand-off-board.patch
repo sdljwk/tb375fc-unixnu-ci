@@ -1,0 +1,385 @@
+From ee4de2aa2f8de3a648a6270b5a7d5ee7cd24ede3 Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 01:09:54 +0900
+Subject: [PATCH 02/11] loader: runs where LK puts it, full EL2 hand-off,
+ board-driven DT values
+
+- start.S: position independent; applies its R_AARCH64_RELATIVE relocations when
+  LK placed it elsewhere than kernel_load (GKI header v4, Image flags anywhere).
+  Built -fpie, linked -pie --apply-dynamic-relocs. Android's Image is chained
+  to where the loader really runs.
+- jump_to_kernel at EL2: CNTHCTL/CNTVOFF, CPTR (no FP/SVE traps), HSTR, MDCR,
+  VTTBR, VPIDR/VMPIDR, ICC_SRE_EL2 (SRE|Enable), SCTLR_EL1 known-good.
+- Apple DT: psci-method and the cores' reg shift from the SoC file; the
+  redistributor window from gic_redist_size (MT6897: 0x200000).
+- display: pitch up to 16 KB (2944/1840-pixel panels); alpha and LK overlay
+  layers off on a second pipe (disp1_ovl0) when the SoC has one.
+- tests/run.sh: the loader compiles for a UFS chip without eMMC, and the
+  relocation pass is checked by linking at two bases.
+---
+ devices/_template/soc.toml  |  3 ++
+ loader/build.sh             |  5 +++-
+ loader/link.ld              | 13 +++++++++
+ loader/mtkloader.c          | 47 ++++++++++++++++++++++---------
+ loader/start.S              | 56 ++++++++++++++++++++++++++++++++++++-
+ tests/loader_reloc_check.py | 31 ++++++++++++++++++++
+ tests/run.sh                | 52 ++++++++++++++++++++++++++++++++++
+ 7 files changed, 192 insertions(+), 15 deletions(-)
+ create mode 100755 tests/loader_reloc_check.py
+
+diff --git a/devices/_template/soc.toml b/devices/_template/soc.toml
+index 30853be..49fdce7 100644
+--- a/devices/_template/soc.toml
++++ b/devices/_template/soc.toml
+@@ -16,6 +16,7 @@ description = "MediaTek ... (MT0000)"
+ # big_cores = [6, 7]                # the cores of the highest capacity
+ # psci = "smc"                      # /psci: method
+ # debug_core0 = 0x0e010000          # /cpu_dbgapb: only for the loader's timer probe; may be left out
++# gic_redist_size = 0x200000        # the redistributors' window: reg's second size (0x100000 when left out)
+ 
+ # The peripherals' blocks. A feature says which ones it needs (tools/boards.py status NAME).
+ [blocks]
+@@ -23,6 +24,8 @@ description = "MediaTek ... (MT0000)"
+ # ap_dma_btif_tx, i2c2, btif, i2c4, spi2, msdc0, msdc1, mipi_rx, mfgcfg, mali, mmsys, disp_mutex0,
+ # smi_common, disp_ovl0, conn, conn_mcu, conn_hif_on, conn_top_misc_off, conn_wbg, conn_misc_on,
+ # camsys, smi_larb3, seninf, camsv0, camsv1: soc/mt6768.toml shows each with its node.
++# Newer chips (soc/mt6897.toml): disp1_ovl0 (a dual-DSI panel's second pipe), dsi0, dsi1, ufshci,
++# gpueb (the GPU's MCU), spmi_pmif (a PMIC on SPMI instead of pwrap), disp_iommu.
+ 
+ # The big cluster's PLL, for a board's big_cores_clock.
+ # [cpufreq]
+diff --git a/loader/build.sh b/loader/build.sh
+index d85f104..4857012 100755
+--- a/loader/build.sh
++++ b/loader/build.sh
+@@ -40,9 +40,12 @@ if [ ! -f "$OUT/font8x16.h" ]; then
+ fi
+ 
+ CFLAGS=(--target=aarch64-linux-gnu -ffreestanding -nostdlib -fno-builtin -mgeneral-regs-only -mstrict-align -Os -Wall -Wextra
++	-fpie -fvisibility=hidden
+ 	-I"$PLATFORM" -I"$OUT")
+ LOAD=$(sed -n 's/^#define HAKIOS_LOADER_KERNEL_LOAD *\(0x[0-9a-f]*\)ULL$/\1/p' "$PLATFORM/hakios_platform.h")
+ clang "${CFLAGS[@]}" "$@" -c "$HERE/start.S" -o "$OUT/start.o"
+ clang "${CFLAGS[@]}" "$@" -c "$HERE/mtkloader.c" -o "$OUT/mtkloader.o"
+-"${LLD[@]}" --defsym=KERNEL_LOAD="$LOAD" -T "$HERE/link.ld" --oformat binary "$OUT/start.o" "$OUT/mtkloader.o" -o "$OUT/mtkloader.bin"
++# position independent (start.S relocates itself): LK may place a GKI kernel elsewhere than kernel_load
++"${LLD[@]}" --defsym=KERNEL_LOAD="$LOAD" -T "$HERE/link.ld" -pie --no-dynamic-linker --apply-dynamic-relocs -z notext -z norelro 	"$OUT/start.o" "$OUT/mtkloader.o" -o "$OUT/mtkloader.elf"
++"${LLVM_OBJCOPY:-llvm-objcopy}" -O binary "$OUT/mtkloader.elf" "$OUT/mtkloader.bin"
+ echo "build.sh: $BOARD: $(wc -c < "$OUT/mtkloader.bin" | tr -d ' ') bytes in build/loader/mtkloader.bin"
+diff --git a/loader/link.ld b/loader/link.ld
+index 581e380..c27268f 100644
+--- a/loader/link.ld
++++ b/loader/link.ld
+@@ -17,6 +17,19 @@ SECTIONS
+         *(.data .data.*)
+     }
+ 
++    /* the loader is position independent: start.S applies these when it runs elsewhere */
++    .got : { *(.got .got.*) }
++    .rela.dyn : {
++        __rela_start = .;
++        *(.rela.dyn .rela.*)
++        __rela_end = .;
++    }
++    .dynamic : { *(.dynamic) }
++    .dynsym : { *(.dynsym) }
++    .dynstr : { *(.dynstr) }
++    .hash : { *(.hash) }
++    .gnu.hash : { *(.gnu.hash) }
++
+     .bss : {
+         __bss_start = .;
+         *(.bss .bss.*)
+diff --git a/loader/mtkloader.c b/loader/mtkloader.c
+index 836e58b..6062c03 100644
+--- a/loader/mtkloader.c
++++ b/loader/mtkloader.c
+@@ -148,7 +148,16 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
+ #endif
+ 
+ #define CHAIN_OFFSET        0x40000u
+-#define KERNEL_PA           HAKIOS_LOADER_KERNEL_LOAD
++/* The redistributors' window the kernel walks: every core's frames (0x20000 each on GIC-600, 0x40000
++ * with GICv4 frames). MT6768's 0x100000 is 8 cores x 0x20000; MT6897 gives 0x200000 in its tree. */
++#ifdef HAKIOS_SOC_GIC_REDIST_SIZE
++#define GIC_REDIST_SIZE     HAKIOS_SOC_GIC_REDIST_SIZE
++#else
++#define GIC_REDIST_SIZE     0x100000ULL
++#endif
++/* Android's Image goes where LK put this program (its kernel): the board's kernel_load, or wherever
++ * LK chose for a relocatable GKI Image (start.S relocated us there). */
++#define KERNEL_PA           ((uint64_t)(uintptr_t)_start)
+ #define CHAIN_STUB_PA       HAKIOS_LOADER_CHAIN_STUB
+ 
+ /* Run state, kept in DRAM across the watchdog reset (three copies: a bit may flip). */
+@@ -420,21 +429,33 @@ static void display_find(void)
+ 
+ 	fb_base = LK_FB_BASE;
+ 	fb_pitch = LK_FB_PITCH;
+-	if (addr >= LK_FB_BASE && addr < LK_FB_BASE + LK_FB_SIZE && pitch >= PANEL_W * 4 && pitch <= 4096) {
++	if (addr >= LK_FB_BASE && addr < LK_FB_BASE + LK_FB_SIZE && pitch >= PANEL_W * 4 && pitch <= 16384) {
+ 		fb_base = addr;
+ 		fb_pitch = pitch;
+ 	}
+ }
+ 
+ /* Opaque pixels only from here on: XNU's console writes alpha 0. */
++static void ovl_alpha_off(uint64_t ovl, const char *name);
++
+ static void display_alpha_off(void)
+ {
+-	uint32_t con = rd32(OVL0_BASE + OVL_L0_CON);
+-	wr32(OVL0_BASE + OVL_L0_CON, con & ~(1u << 8));
+-	out("OVL0 L0_CON ");
++	ovl_alpha_off(OVL0_BASE, "OVL0");
++#ifdef HAKIOS_SOC_DISP1_OVL0
++	/* a dual-DSI panel: the second pipe scans the other half (MT6897). Not yet seen on a device */
++	ovl_alpha_off(HAKIOS_SOC_DISP1_OVL0, "OVL1(pipe 1)");
++#endif
++}
++
++static void ovl_alpha_off(uint64_t ovl, const char *name)
++{
++	uint32_t con = rd32(ovl + OVL_L0_CON);
++	wr32(ovl + OVL_L0_CON, con & ~(1u << 8));
++	out(name);
++	out(" L0_CON ");
+ 	out_hex(con);
+ 	out(" -> ");
+-	out_hex(rd32(OVL0_BASE + OVL_L0_CON));
++	out_hex(rd32(ovl + OVL_L0_CON));
+ 
+ 	/*
+ 	 * LK composes two layers: layer 0 is the picture, and layer 3 is its own overlay with the
+@@ -442,14 +463,14 @@ static void display_alpha_off(void)
+ 	 * from a buffer of its own. Nothing of the system writes to that buffer, so the words stayed on
+ 	 * top of the home screen. Leave the overlay's layers out of what the hardware composes.
+ 	 */
+-	uint32_t src = rd32(OVL0_BASE + OVL_SRC_CON);
+-	wr32(OVL0_BASE + OVL_SRC_CON, src & 1u);
++	uint32_t src = rd32(ovl + OVL_SRC_CON);
++	wr32(ovl + OVL_SRC_CON, src & 1u);
+ 	wr32(DISP_MUTEX_EN, 1);
+ 	wr32(DISP_MUTEX_RUN, 1);
+ 	out(", SRC_CON ");
+ 	out_hex(src);
+ 	out(" -> ");
+-	out_hex(rd32(OVL0_BASE + OVL_SRC_CON));
++	out_hex(rd32(ovl + OVL_SRC_CON));
+ 	out("\n");
+ }
+ 
+@@ -928,7 +949,7 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
+ 	dt_prop_u32(&w, "debug-enabled", 1);
+ 	dt_prop_u32(&w, "display-scale", 2);
+ 	dt_prop_u32(&w, "display-rotation", 0);
+-	dt_prop_str(&w, "psci-method", "smc");
++	dt_prop_str(&w, "psci-method", HAKIOS_SOC_PSCI);
+ 	static const uint8_t wifi_address[6] = { 0x02, 0x52, 0x44, 0x57, 0x00, 0x01 };
+ 	static const uint8_t bluetooth_address[6] = { 0x02, 0x52, 0x44, 0x57, 0x00, 0x02 };
+ 	static const uint8_t manifest_hash[48] = { 0x72, 0x65, 0x64, 0x77, 0x6f, 0x6f, 0x64 };
+@@ -1003,7 +1024,7 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
+ 		dt_begin(&w, name);
+ 		dt_prop_str(&w, "device_type", "cpu");
+ 		dt_prop_str(&w, "state", i == 0 ? "running" : "waiting");
+-		dt_prop_u32(&w, "reg", (uint32_t)(core << 8));
++		dt_prop_u32(&w, "reg", (uint32_t)(core << HAKIOS_SOC_CORE_SHIFT));
+ 		dt_prop_u32(&w, "cpu-id", (uint32_t)i);
+ 		dt_prop_u64(&w, "timebase-frequency", cntfrq);
+ 		dt_prop_u64(&w, "fixed-frequency", cntfrq);
+@@ -1028,7 +1049,7 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
+ 	dt_begin(&w, "gic");
+ 	dt_prop_str(&w, "device_type", "interrupt-controller");
+ 	dt_prop_str(&w, "compatible", "arm,gic-v3");
+-	uint64_t gic_reg[4] = { HAKIOS_SOC_GIC_DIST - HAKIOS_SOC_IO_BASE, 0x10000, HAKIOS_SOC_GIC_REDIST - HAKIOS_SOC_IO_BASE, 0x100000 };
++	uint64_t gic_reg[4] = { HAKIOS_SOC_GIC_DIST - HAKIOS_SOC_IO_BASE, 0x10000, HAKIOS_SOC_GIC_REDIST - HAKIOS_SOC_IO_BASE, GIC_REDIST_SIZE };
+ 	dt_prop(&w, "reg", gic_reg, sizeof(gic_reg));
+ 	dt_end(&w);
+ 
+@@ -2014,7 +2035,7 @@ static void watcher_start(void)
+ 		return;
+ 	}
+ 	watcher_started = 0;
+-	int64_t r = psci_cpu_on((uint64_t)WATCH_CORE << 8, (uint64_t)watcher_entry, 0);
++	int64_t r = psci_cpu_on((uint64_t)WATCH_CORE << HAKIOS_SOC_CORE_SHIFT, (uint64_t)watcher_entry, 0);
+ 	out("watcher on cpu");
+ 	out_dec(WATCH_CORE);
+ 	out(": PSCI CPU_ON ");
+diff --git a/loader/start.S b/loader/start.S
+index 44dcef6..a4ff7cc 100644
+--- a/loader/start.S
++++ b/loader/start.S
+@@ -33,6 +33,35 @@ primary_entry:
+     msr     daifset, #0xf
+     mov     x19, x0
+ 
++    /*
++     * Run where LK put us. The loader is linked at the board's kernel_load, but a GKI boot image
++     * (header v4, Image flags "anywhere") may be placed elsewhere by LK. The build links it as a
++     * position independent executable: apply its R_AARCH64_RELATIVE relocations for the difference
++     * between where we run and where we were linked. Nothing to do when they are the same.
++     */
++    adr     x20, _start
++    ldr     x21, =_start            /* the link address (this literal is one of the relocated words) */
++    sub     x22, x20, x21
++    cbz     x22, 30f
++    adrp    x1, __rela_start
++    add     x1, x1, :lo12:__rela_start
++    adrp    x2, __rela_end
++    add     x2, x2, :lo12:__rela_end
++21: cmp     x1, x2
++    b.hs    22f
++    ldp     x3, x4, [x1], #16       /* r_offset, r_info */
++    ldr     x5, [x1], #8            /* r_addend */
++    cmp     w4, #1027               /* R_AARCH64_RELATIVE */
++    b.ne    21b
++    add     x5, x5, x22
++    str     x5, [x3, x22]
++    b       21b
++22: dsb     sy
++    ic      iallu
++    dsb     sy
++    isb
++30:
++
+     mrs     x1, CurrentEL
+     lsr     x1, x1, #2
+     adrp    x2, mtk_vectors
+@@ -68,8 +97,33 @@ jump_to_kernel:
+     lsr     x2, x2, #2
+     cmp     x2, #2
+     b.ne    1f
+-    mov     x2, #(1 << 31)      /* HCR_EL2.RW: EL1 is AArch64 */
++    /*
++     * Entered at EL2 (no hypervisor of the vendor's in the way): hand EL1 a machine with nothing
++     * trapped, as Linux's el2_setup does, since XNU never looks at EL2.
++     */
++    mov     x2, #(1 << 31)      /* HCR_EL2.RW: EL1 is AArch64; nothing else trapped or routed */
+     msr     hcr_el2, x2
++    mov     x2, #3              /* CNTHCTL_EL2: EL1PCTEN | EL1PCEN, EL1 reads the physical counter and timer */
++    msr     cnthctl_el2, x2
++    msr     cntvoff_el2, xzr    /* the virtual counter is the physical one */
++    ldr     x2, =0x32ff         /* CPTR_EL2: RES1 bits only, no FP/SIMD (TFP) or SVE (TZ) traps */
++    msr     cptr_el2, x2
++    msr     hstr_el2, xzr
++    mrs     x2, mdcr_el2
++    and     x2, x2, #0x1f       /* keep HPMN, trap no debug or PMU access */
++    msr     mdcr_el2, x2
++    msr     vttbr_el2, xzr
++    mrs     x2, midr_el1        /* EL1 reads the real ids */
++    msr     vpidr_el2, x2
++    mrs     x2, mpidr_el1
++    msr     vmpidr_el2, x2
++    mrs     x2, S3_4_C12_C9_5   /* ICC_SRE_EL2: SRE and Enable, so EL1 may use the GIC's system registers */
++    orr     x2, x2, #0x1        /* SRE */
++    orr     x2, x2, #0x8        /* Enable: EL1 accesses to ICC_SRE_EL1 not trapped */
++    msr     S3_4_C12_C9_5, x2
++    isb
++    ldr     x2, =0x30d00800     /* SCTLR_EL1: RES1 bits, MMU and caches off, little-endian */
++    msr     sctlr_el1, x2
+     mov     x2, #0x3c5          /* EL1h, DAIF masked */
+     msr     spsr_el2, x2
+     msr     elr_el2, x16
+diff --git a/tests/loader_reloc_check.py b/tests/loader_reloc_check.py
+new file mode 100755
+index 0000000..7ec039b
+--- /dev/null
++++ b/tests/loader_reloc_check.py
+@@ -0,0 +1,31 @@
++"""tests/run.sh: link-twice check of the loader's self-relocation (start.S): apply .rela.dyn of the binary linked at
++base A with delta B-A, the way start.S does, and compare with the binary linked at base B."""
++import struct, subprocess, sys
++a_elf, a_bin, b_bin, delta = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4], 0)
++out = subprocess.run(['llvm-readelf', '-S', '-W', a_elf], capture_output=True, text=True).stdout
++sec = {}
++for line in out.splitlines():
++    f = line.replace('[ ', '[').split()
++    if len(f) > 6 and f[0].startswith('[') and f[0][1:-1].isdigit():
++        sec[f[1]] = (int(f[3], 16), int(f[4], 16), int(f[5], 16))   # addr, off, size
++base = sec['.text'][0]
++ra, _, rs = sec['.rela.dyn']
++img = bytearray(open(a_bin, 'rb').read())
++want = open(b_bin, 'rb').read()
++rela = img[ra - base: ra - base + rs]
++n = 0
++for i in range(0, len(rela), 24):
++    off, info, add = struct.unpack_from('<QQq', rela, i)
++    if info & 0xffffffff != 1027:
++        continue
++    img[off - base: off - base + 8] = struct.pack('<Q', add + delta)
++    n += 1
++diff = [i for i in range(min(len(img), len(want))) if img[i] != want[i]]
++print(f'loader relocation: {n} relocations applied, delta {delta:#x}; {len(diff)} bytes differ; sizes {len(img)} {len(want)}')
++# the relocation table itself holds link addresses: those bytes are expected to differ
++# the relocation table and .dynamic hold link addresses and are never read at run time
++skip = [(sec[n][0] - base, sec[n][0] - base + sec[n][2]) for n in ('.rela.dyn', '.dynamic') if n in sec]
++other = [i for i in diff if not any(lo <= i < hi for lo, hi in skip)]
++if other:
++    print('loader relocation: differs outside the relocation table at', other[:20])
++sys.exit(1 if other or len(img) != len(want) else 0)
+diff --git a/tests/run.sh b/tests/run.sh
+index 598d34d..edcd0e8 100755
+--- a/tests/run.sh
++++ b/tests/run.sh
+@@ -16,6 +16,58 @@ if command -v clang > /dev/null; then
+ 	clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -mgeneral-regs-only -mstrict-align -Os -Wall -Wextra -Werror \
+ 		-Wno-unused-function -fsyntax-only -I"$out/phone-a" -I"$out" loader/mtkloader.c
+ 	echo "tests: the loader compiles for the stand-in phone"
++	# a chip like MT6897: no eMMC (UFS), no debug window, a 2 MB redistributor window, a second display pipe
++	mkdir -p "$out/socb" "$out/devb/phone-b"
++	cat > "$out/socb/mt0002.toml" <<-'EOF'
++	name = "mt0002"
++	description = "A made-up chip like MT6897, for the tests"
++	[platform]
++	io_base = 0x0c000000
++	io_size = 0x14000000
++	gic_dist = 0x0c400000
++	gic_redist = 0x0c440000
++	gic_redist_size = 0x200000
++	uart0 = 0x11001000
++	cores = 8
++	core_shift = 8
++	big_cores = [4, 5, 6, 7]
++	psci = "smc"
++	[blocks]
++	topckgen = 0x10000000
++	infracfg_ao = 0x10001000
++	gpio = 0x10005000
++	spm = 0x1c001000
++	toprgu = 0x1c00a000
++	apmixed = 0x1000c000
++	keypad = 0x1c00e000
++	spi2 = 0x11012000
++	mmsys = 0x14000000
++	disp_mutex0 = 0x14001000
++	disp_ovl0 = 0x14402000
++	disp1_ovl0 = 0x14602000
++	ufshci = 0x112b0000
++	EOF
++	sed -e 's/^name = "phone-a"/name = "phone-b"/' -e 's/^soc = "mt0001"/soc = "mt0002"/' -e 's/^features = .*/features = []/' \
++		-e '/^\[battery\]/,/^design_uah/d' tests/devices/phone-a/board.toml > "$out/devb/phone-b/board.toml"
++	tools/boards.py --alone --devices "$out/devb" --soc-dir "$out/socb" gen --out "$out/b" > /dev/null
++	clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -mgeneral-regs-only -mstrict-align -Os -Wall -Wextra -Werror \
++		-Wno-unused-function -fsyntax-only -I"$out/b/phone-b" -I"$out" loader/mtkloader.c
++	echo "tests: the loader compiles for a stand-in phone without eMMC (a UFS chip)"
++	# start.S relocates the loader to where LK put it: linked at two bases, its relocations must turn one into the other
++	if command -v ld.lld > /dev/null && command -v llvm-objcopy > /dev/null && command -v llvm-readelf > /dev/null; then
++		for board in phone-a b/phone-b; do
++			flags=(--target=aarch64-linux-gnu -ffreestanding -nostdlib -fno-builtin -mgeneral-regs-only -mstrict-align -Os
++				-fpie -fvisibility=hidden -w -I"$out/$board" -I"$out")
++			clang "${flags[@]}" -c loader/start.S -o "$out/s.o"
++			clang "${flags[@]}" -c loader/mtkloader.c -o "$out/m.o"
++			for base in 0x40000000 0x42280000; do
++				ld.lld --defsym=KERNEL_LOAD=$base -T loader/link.ld -pie --no-dynamic-linker --apply-dynamic-relocs -z notext 					-z norelro "$out/s.o" "$out/m.o" -o "$out/l$base.elf"
++				llvm-objcopy -O binary "$out/l$base.elf" "$out/l$base.bin"
++			done
++			python3 tests/loader_reloc_check.py "$out/l0x40000000.elf" "$out/l0x40000000.bin" "$out/l0x42280000.bin" 0x2280000
++		done
++		echo "tests: the loader runs from anywhere (its relocations, two stand-in phones)"
++	fi
+ else
+ 	echo "tests: no clang on this machine: the loader was not compiled"
+ fi
+-- 
+2.43.0
+

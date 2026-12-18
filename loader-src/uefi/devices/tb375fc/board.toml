@@ -1,0 +1,68 @@
+# Lenovo Xiaoxin Pad Pro 12.7 2025 (TB375FC, CN) / Idea Tab Pro (TB373FU, ROW): the same hardware.
+# MediaTek Dimensity 8300 (MT6897), Mali-G615 MC6, 12.7" 2944 x 1840 NT36532 dual-DSI video panel, UFS.
+#
+# The unit this was read from (mtkclient readback of 2026-11-28, docs/DEVICE_BACKUP.md of the port project):
+# CN hardware and boot chain (lk_a = TB375FC_CN ZUXOS 1.1.04.016, dtbo_a = PRC), global system
+# (TB373FU ZUI_17.0.04.021_250420_ROW, Android 15, GKI kernel 6.1.78 LZ4), 8 GB DRAM, bootloader locked.
+# Slot B's lk and dtbo are empty: never switch to slot b.
+#
+# Values marked "LK log" are from LK's own log in the expdb partition (its mblock table and RAM_CONSOLE
+# lines), checked against the running tablet (root: /sys/module/ramoops, /proc/iomem, /sys/firmware/fdt).
+# The kernel is entered at EL1 (GenieZone holds EL2: no /dev/kvm though kvm-arm.mode=protected).
+# Checked by fbdiag on the tablet: EL1, GICv3 with 0x20000 redistributor frames, CNTFRQ 13 MHz, the
+# landscape framebuffer. Still TODO: that DRAM survives a warm reset at the marker.
+name = "tb375fc"
+description = "Lenovo Xiaoxin Pad Pro 12.7 2025 (TB375FC / TB373FU), 8 GB"
+soc = "mt6897"
+
+# No driver of the MT6768 phone fits this tablet (UFS, SPMI PMIC, Mali CSF, NT36532, connac3).
+features = []
+
+[loader]
+kernel_load = 0x40000000            # LK log: mblock-R "mb_kernel" 0x40000000 + 0x7c80000; vendor_boot kernel load address
+chain_stub = 0x4a000000             # LK log: inside the free 0x48a00000..0x50700000 (after BL31-reserved, before BL33)
+xnu_base = 0x100000000              # LK log: the free block 0xfffff000 + 0x13bc01000 (to 0x23bc00000, before LK's
+xnu_size = 0xfe000000               #   own buffers, GZ, log_store); kept below 0x200000000 (the watcher's 8 GB map)
+marker = 0x4b000000                 # free in the live tree (0x48a00000..0x6fffe000; not LK's ramdisk 0x66f00000 or dtb).
+                                    # Not 0x80000000: mm_ccu_reserved, a data abort there (fbdiag, 2026-11-28).
+                                    # TODO: does it survive a warm reset?
+panic_log = 0x4b100000              # same block
+panic_log_size = 0x80000
+scratch = 0x50000000                # LK log: free 0x48a00000..0x50700000, 2 MB
+test_buffer = 0xa0000000            # LK log: free 0x9ffff000..0xbfe00000 (only for -DMSDC_TEST, which this board cannot use)
+core_order = [0, 7, 4, 5, 6, 1, 2, 3]   # the boot core (A510), the A715 prime, the other A715s, the other A510s
+system_partition = "xnusys"         # none yet (UFS; no driver). The first runs use a RAM disk root
+
+# Read on the tablet (root, 2026-11-28): /sys/module/ramoops/parameters mem_address 0x48090000, mem_size
+# 0xe0000, record_size 0x1000, console_size 0x40000, ftrace_size 0x1000, pmsg_size 0x80000, ecc 0
+# (LK puts them on the command line; the live tree's reserved-memory mblock-2-pstore, "mediatek,pstore").
+# Linux's ramoops: dump records (0xe0000 - 0x40000 - 0x1000 - 0x80000 = 0x1f000), console, ftrace, pmsg.
+[ramoops]
+console = 0x480af000                # 0x48090000 + 0x1f000
+console_size = 0x40000
+pmsg = 0x480f0000                   # 0x48090000 + 0xe0000 - 0x80000
+pmsg_size = 0x80000
+region = 0x48090000
+region_size = 0xe0000
+
+# fbdiag on the tablet (2026-11-28): OVL0 L0_ADDR 0xfc16f000, L0_PITCH 0x2e00 = 11776 = 2944 x 4: the
+# framebuffer is landscape, 2944 x 1840 (not portrait as first thought). Dual DSI: OVL1 (pipe 1) reads the
+# same buffer from +5844 bytes (pixel 1461): left and right halves. LK: mblock "framebuffer" 0xfc16f000 +
+# 0x3e90000 (three pictures of 11776 x 1840 + 584 KB), lcm nt36532_dsi_vdo_144hz_boe_lcm_drv (video mode).
+[display]
+fb_base = 0xfc16f000
+fb_size = 0x3e90000
+fb_pitch = 11776
+width = 2944
+height = 1840
+
+[fbdiag]
+marker = 0x480ef000                 # the ftrace zone (0x480ef000 + 0x1000, see [ramoops]): its header word
+probes = [0x4a100000, 0x4b200000, 0xa0000000, 0x100000000, 0x1c0000000]   # free in the live tree
+
+[boot]
+android_device = "TB373FU"          # adb getprop ro.product.device (the system is the ROW build)
+cpus = 1
+seconds = 60
+bootargs = []
+

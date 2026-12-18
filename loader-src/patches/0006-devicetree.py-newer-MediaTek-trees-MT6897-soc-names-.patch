@@ -1,0 +1,188 @@
+From 403bc44bdd8116ced106c1e85df240689d1a0e5b Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 01:20:50 +0900
+Subject: [PATCH 06/11] devicetree.py: newer MediaTek trees (MT6897): /soc, '-'
+ names, UFS, three tiers
+
+tools/boards.py new --dtb read only top-level nodes with MT6768-era names. Now:
+blocks under /soc too, '-' read as '_', other names for some blocks (watchdog,
+dispsys-config, smi-disp-comm), the newer chips' blocks (disp1_ovl0, dsi0/1 by
+address, ufshci, gpueb, spmi_pmif, disp_iommu by compatible, not its banks),
+gic_redist_size from the redistributors' reg, the first /soc/serial@ by address.
+A chip with a ufshci has no eMMC: its mmc@ is msdc1. Big cores are every core
+above the lowest capacity-dmips-mhz (MT6897's prime A715 reports a lower one).
+
+Checked on the Lenovo TB375FC's stock DTB: every key the tree can tell matches
+soc/mt6897.toml (by hand); left to judgement: uart_console, mfgcfg.
+tests/tools_test.py: a newer tree's shape.
+---
+ tests/tools_test.py | 39 ++++++++++++++++++++++++++++++
+ tools/devicetree.py | 59 +++++++++++++++++++++++++++++++++++----------
+ 2 files changed, 85 insertions(+), 13 deletions(-)
+ mode change 100755 => 100644 tests/tools_test.py
+
+diff --git a/tests/tools_test.py b/tests/tools_test.py
+old mode 100755
+new mode 100644
+index 5d09374..5a1a8ac
+--- a/tests/tools_test.py
++++ b/tests/tools_test.py
+@@ -200,6 +200,45 @@ class DeviceTree(unittest.TestCase):
+         self.assertTrue(any('gpio' in m for m in found['missing']))
+         self.assertTrue(any('framebuffer' in m for m in found['missing']))
+ 
++    def test_a_newer_tree(self):
++        """The shape of MT6897's (Linux 6.1 GKI): blocks under /soc, '-' in names, UFS, three tiers of cores."""
++        import struct
++        import devicetree
++
++        def reg(*pairs):
++            return b''.join(struct.pack('>QQ', a, s) for a, s in pairs)
++        nodes = {
++            '/interrupt-controller': {'compatible': b'arm,gic-v3\0', 'reg': reg((0x0c400000, 0x40000), (0x0c440000, 0x200000))},
++            '/psci': {'method': b'smc\0'},
++            '/sleep@1c001000': {'reg': reg((0x1c001000, 0x1000))},
++            '/soc/serial@11002000': {'reg': reg((0x11002000, 0x1000))},
++            '/soc/serial@11001000': {'reg': reg((0x11001000, 0x1000))},
++            '/soc/infracfg-ao@10001000': {'reg': reg((0x10001000, 0x1000))},
++            '/soc/watchdog@1c00a000': {'reg': reg((0x1c00a000, 0x100))},
++            '/soc/mmc@11240000': {'reg': reg((0x11240000, 0x1000))},
++            '/soc/ufshci@112b0000': {'reg': reg((0x112b0000, 0x3000))},
++            '/soc/disp-ovl0@14402000': {'reg': reg((0x14402000, 0x1000))},
++            '/soc/disp1-ovl0@14602000': {'reg': reg((0x14602000, 0x1000))},
++            '/soc/dsi@1420d000': {'reg': reg((0x1420d000, 0x1000))},
++            '/soc/dsi@1400d000': {'reg': reg((0x1400d000, 0x1000))},
++            '/soc/iommu@1e803000': {'compatible': b'mediatek,common-disp-iommu-bank1\0', 'reg': reg((0x1e803000, 0x1000))},
++            '/soc/iommu@1e802000': {'compatible': b'mediatek,mt6897-disp-iommu\0', 'reg': reg((0x1e802000, 0x1000))},
++        }
++        for i, (shift, cap) in enumerate([(0, 0x152)] * 4 + [(1, 0x438)] * 3 + [(2, 0x400)]):
++            nodes[f'/cpus/cpu@{i}'] = {'reg': struct.pack('>I', i << 8), 'capacity-dmips-mhz': struct.pack('>I', cap)}
++        found = devicetree.from_dtb(fdt(nodes))
++        platform, blocks = found['soc']['platform'], found['soc']['blocks']
++        self.assertEqual((platform['gic_dist'], platform['gic_redist'], platform['gic_redist_size']), (0x0c400000, 0x0c440000, 0x200000))
++        self.assertEqual(platform['uart0'], 0x11001000)            # the lowest /soc/serial@
++        self.assertEqual(platform['big_cores'], [4, 5, 6, 7])      # the prime core too, though its capacity is lower
++        self.assertEqual((blocks['infracfg_ao'], blocks['toprgu'], blocks['spm']), (0x10001000, 0x1c00a000, 0x1c001000))
++        self.assertEqual((blocks['disp_ovl0'], blocks['disp1_ovl0']), (0x14402000, 0x14602000))
++        self.assertEqual((blocks['dsi0'], blocks['dsi1'], blocks['disp_iommu']), (0x1400d000, 0x1420d000, 0x1e802000))
++        self.assertEqual(blocks['ufshci'], 0x112b0000)
++        self.assertNotIn('msdc0', blocks)                           # UFS: the mmc@ is the SD card's
++        self.assertEqual(blocks['msdc1'], 0x11240000)
++        self.assertFalse(any('msdc' in m for m in found['missing']))
++
+     def test_refuses_what_is_not_a_tree(self):
+         import devicetree
+         with self.assertRaises(ValueError):
+diff --git a/tools/devicetree.py b/tools/devicetree.py
+index 939c1da..bf67e7a 100644
+--- a/tools/devicetree.py
++++ b/tools/devicetree.py
+@@ -71,6 +71,15 @@ BLOCKS = {
+     'conn_top_misc_off': ('consys', 5), 'camsys': ('camsys', 0), 'smi_larb3': ('smi_larb3', 0), 'seninf': ('seninf1', 0),
+     'camsv0': ('camsv1', 0), 'camsv1': ('camsv2', 0),
+ }
++# Newer chips' trees (MT6897, Linux 6.1 GKI) put most blocks under /soc and name them with '-' where the
++# older ones had '_' (both are matched: names are compared with '-' read as '_'), and call some blocks
++# otherwise. Other names a key's node may have, tried after the one above:
++ALIASES = {
++    'toprgu': ('watchdog',), 'mmsys': ('dispsys_config',), 'smi_common': ('smi_disp_comm',),
++    'disp1_ovl0': ('disp1_ovl0',), 'ufshci': ('ufshci',), 'gpueb': ('gpueb',), 'spmi_pmif': ('spmi',),
++}
++# keys of the newer chips only: not being in an older phone's tree is no gap
++NEWER = ('disp1_ovl0', 'ufshci', 'gpueb', 'spmi_pmif', 'dsi0', 'dsi1', 'disp_iommu')
+ # blocks that are in no node of their own (a window of another's): said so, never filled in
+ NOT_IN_TREE = ('conn_wbg', 'conn_misc_on')
+ 
+@@ -80,8 +89,9 @@ def from_dtb(data):
+     top = {}
+     for path, props in nodes:
+         parts = path.strip('/').split('/')
+-        if len(parts) == 1 and parts[0]:
+-            base = parts[0].split('@')[0]
++        # a block at the top of the tree, or under /soc (newer trees)
++        if (len(parts) == 1 and parts[0]) or (len(parts) == 2 and parts[0] == 'soc'):
++            base = parts[-1].split('@')[0].replace('-', '_')
+             if 'reg' in props and props.get('status', b'okay\0').rstrip(b'\0') in (b'okay', b'ok'):
+                 top.setdefault(base, (path, props))
+     soc = {'platform': {}, 'blocks': {}}
+@@ -93,16 +103,22 @@ def from_dtb(data):
+     if gic is None:
+         gic = next(((p, v) for p, v in nodes if b'arm,gic-v3' in v.get('compatible', b'')), None)
+     if gic and len(regs(gic[1].get('reg', b''))) >= 2:
+-        (dist, _), (redist, _) = regs(gic[1]['reg'])[:2]
++        (dist, _), (redist, redist_size) = regs(gic[1]['reg'])[:2]
+         soc['platform']['gic_dist'], soc['platform']['gic_redist'] = dist, redist
+         sources['platform.gic_dist'] = f'{gic[0]}: reg, first entry'
+         sources['platform.gic_redist'] = f'{gic[0]}: reg, second entry'
++        if redist_size and redist_size != 0x100000:
++            soc['platform']['gic_redist_size'] = redist_size
++            sources['platform.gic_redist_size'] = f'{gic[0]}: reg, second entry\'s size'
+     else:
+         missing.append('the interrupt controller (a node compatible with arm,gic-v3, two reg entries)')
+-    serial = next(((p, v) for p, v in nodes if p.count('/') == 1 and p.startswith('/serial@') and 'reg' in v), None)
+-    if serial:
+-        soc['platform']['uart0'] = regs(serial[1]['reg'])[0][0]
+-        sources['platform.uart0'] = f'{serial[0]}: the first UART'
++    # the first UART: /serial@... (older trees) or /soc/serial@... (newer), the lowest address
++    serials = sorted(((regs(v['reg'])[0][0], p) for p, v in nodes
++                      if (p.count('/') == 1 and p.startswith('/serial@') or p.startswith('/soc/serial@') and p.count('/') == 2)
++                      and regs(v.get('reg', b''))), key=lambda e: e[0])
++    if serials:
++        soc['platform']['uart0'] = serials[0][0]
++        sources['platform.uart0'] = f'{serials[0][1]}: the first UART'
+     else:
+         missing.append('a UART (/serial@...)')
+ 
+@@ -121,8 +137,10 @@ def from_dtb(data):
+         caps = [struct.unpack('>I', v['capacity-dmips-mhz'])[0] if len(v.get('capacity-dmips-mhz', b'')) == 4 else None
+                 for _, v in cpus]
+         if all(c is not None for c in caps) and len(set(caps)) > 1:
+-            big = [i for i, c in enumerate(caps) if c == max(caps)]
+-            sources['platform.big_cores'] = '/cpus: the cores of the highest capacity-dmips-mhz'
++            # every core above the little ones: on a chip of three tiers (MT6897: A510, A715, and an A715
++            # whose capacity-dmips-mhz is lower, being per MHz of a higher clock) the "highest" would miss one
++            big = [i for i, c in enumerate(caps) if c > min(caps)]
++            sources['platform.big_cores'] = '/cpus: the cores above the lowest capacity-dmips-mhz'
+         else:
+             common = max(set(map(tuple, kinds)), key=lambda k: kinds.count(list(k)))
+             big = [i for i, k in enumerate(kinds) if tuple(k) != common]
+@@ -145,17 +163,32 @@ def from_dtb(data):
+         soc['platform']['debug_core0'] = regs(debug[1]['reg'])[0][0]
+         sources['platform.debug_core0'] = f'{debug[0]}: core 0\'s debug registers'
+ 
+-    for key, (name, index) in BLOCKS.items():
+-        node = top.get(name)
++    for key, (name, index) in list(BLOCKS.items()) + [(k, (k, 0)) for k in ('disp1_ovl0', 'ufshci', 'gpueb', 'spmi_pmif')]:
++        node = next((top[n] for n in (name,) + ALIASES.get(key, ()) if n in top), None)
+         entries = regs(node[1]['reg']) if node else []
+         if len(entries) > index:
+             soc['blocks'][key] = entries[index][0]
+             sources[f'blocks.{key}'] = f'{node[0]}' + (f', reg {index}' if index else '')
+-        else:
++        elif key not in NEWER:
+             missing.append(f'[blocks] {key} (a node {name}@... with {index + 1} reg entries)')
++    # the DSI hosts (dual-DSI panels): every dsi@ node, by address
++    dsis = sorted((regs(v['reg'])[0][0], p) for p, v in nodes
++                  if p.rsplit('/', 1)[-1].startswith('dsi@') and p.count('/') <= 2 and regs(v.get('reg', b'')))
++    for i, (address, path) in enumerate(dsis[:2]):
++        soc['blocks'][f'dsi{i}'], sources[f'blocks.dsi{i}'] = address, path
++    # the display's IOMMU: a node compatible with "...disp-iommu" (its name is just iommu@)
++    iommu = next(((p, v) for p, v in nodes if any(s.endswith('disp-iommu') for s in strings(v.get('compatible', b'')))
++                  and regs(v.get('reg', b''))), None)       # (not its banks: "...disp-iommu-bank1")
++    if iommu:
++        soc['blocks']['disp_iommu'], sources['blocks.disp_iommu'] = regs(iommu[1]['reg'])[0][0], iommu[0]
++    # A chip that boots from UFS (a ufshci node) has no eMMC: its mmc@ is the SD card's controller
++    if 'ufshci' in soc['blocks'] and 'msdc0' in soc['blocks']:
++        soc['blocks']['msdc1'] = soc['blocks'].pop('msdc0')
++        sources['blocks.msdc1'] = sources.pop('blocks.msdc0') + ' (the SD card: the storage is UFS, there is no eMMC)'
++        missing[:] = [m for m in missing if not m.startswith('[blocks] msdc')]
+     # the SD card's controller: a msdc@ node other than the eMMC's (the tree has one msdc@ for each, and
+     # the eMMC's also as mmc@)
+-    if 'msdc0' in soc['blocks']:
++    elif 'msdc0' in soc['blocks']:
+         other = [(p, regs(v['reg'])[0][0]) for p, v in nodes if p.count('/') == 1 and p.startswith('/msdc@') and regs(v.get('reg', b''))
+                  and regs(v['reg'])[0][0] != soc['blocks']['msdc0']]
+         if other:
+-- 
+2.43.0
+

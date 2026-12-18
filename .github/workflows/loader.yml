@@ -1,0 +1,92 @@
+name: TB375FC mtkloader LZMA 128MiB
+
+# Builds bare-metal mtkloader (oosexgang/xnu-kernel-mtk-helio + otti83 mt6897-uefi 0001-0017)
+# with UEPL LZMA payload window raised to 128 MiB at 0x66f00000 and direct UEFI entry for Slot B.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  loader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch otti83 mt6897-uefi patches (0012-0017)
+        run: |
+          set -e
+          git clone --filter=blob:none --sparse --depth 1 \
+            https://github.com/otti83/hackiOS-TB375FC-pub.git /tmp/otti
+          git -C /tmp/otti sparse-checkout set src/loader-xnu-kernel-mtk-helio/patches/mt6897-uefi
+          mkdir -p loader-src/uefi/patches
+          cp /tmp/otti/src/loader-xnu-kernel-mtk-helio/patches/mt6897-uefi/001[2-7]-*.patch loader-src/uefi/patches/
+          ls -la loader-src/uefi/patches
+
+      - name: Prepare patched xnu-kernel-mtk-helio base
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/oosexgang/xnu-kernel-mtk-helio.git base
+          cd base
+          git fetch --depth 1 origin fa0e15fe6a991a0ec28157a934103c65b8f86038 || true
+          git checkout fa0e15fe6a991a0ec28157a934103c65b8f86038
+          for p in ../loader-src/patches/*.patch; do
+            echo "apply $(basename "$p")"
+            git apply --whitespace=nowarn "$p"
+          done
+          for p in ../loader-src/uefi/patches/*.patch; do
+            echo "apply $(basename "$p")"
+            patch -p1 --fuzz=3 --batch < "$p"
+          done
+          mkdir -p devices/tb375fc
+          cp ../loader-src/uefi/devices/tb375fc/board.toml devices/tb375fc/board.toml
+
+      - name: Patch mtkloader for 128MiB UEPL LZMA window and direct Slot-B UEFI boot
+        run: |
+          cd base
+          python3 - <<'PY'
+          # 1. Raise HAKIOS_LOADER_UEFI_RAMDISK_SIZE from 64MiB to 128MiB and enter boot_uefi directly
+          p = 'loader/mtkloader.c'
+          s = open(p).read()
+          old_sz = '#define HAKIOS_LOADER_UEFI_RAMDISK_SIZE  0x4000000ULL'
+          new_sz = '#define HAKIOS_LOADER_UEFI_RAMDISK_SIZE  0x8000000ULL'
+          assert old_sz in s, 'RAMDISK_SIZE define not found'
+          s = s.replace(old_sz, new_sz, 1)
+
+          needle = '\tstruct pmsg_requests req;\n'
+          ins = ('\tout("TB375FC Slot-B: direct UEFI boot (128MiB LZMA UEPL)\\n");\n'
+                 '\tboot_uefi(0x123456789abcdef0ULL);\n')
+          assert needle in s, 'pmsg_requests declaration not found'
+          s = s.replace(needle, needle + ins, 1)
+          open(p, 'w').write(s)
+
+          # 2. Raise UEPL_MAX in chainboot.py from 64MiB to 128MiB
+          cp = 'loader/chainboot.py'
+          cs = open(cp).read()
+          assert 'UEPL_MAX = 0x4000000' in cs, 'UEPL_MAX not found in chainboot.py'
+          cs = cs.replace('UEPL_MAX = 0x4000000', 'UEPL_MAX = 0x8000000', 1)
+          open(cp, 'w').write(cs)
+          print('Patched mtkloader.c and chainboot.py for 128MiB UEPL successfully')
+          PY
+
+      - name: Install toolchain and build mtkloader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm
+          cd base
+          HAKIOS_BOARD=tb375fc ./loader/build.sh
+          ls -lh build/loader/mtkloader.bin build/loader/mtkloader.elf
+
+      - name: Upload mtkloader + chainboot.py artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tb375fc-mtkloader-128m-${{ github.run_id }}
+          path: |
+            base/build/loader/mtkloader.bin
+            base/build/loader/mtkloader.elf
+            base/build/boards/tb375fc/hakios_platform.h
+            base/loader/chainboot.py
+          retention-days: 14

@@ -1,0 +1,273 @@
+From e20f3d9089df6c956eb9d4a2218880498870dd8e Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 05:51:10 +0900
+Subject: [PATCH 10/11] loader, fbdiag: stacks inside the image, I-cache on,
+ virtual counter, no reset by default
+
+Found on the TB375FC (MT6897): its LK enters the kernel at 0x40000000 ("booting
+linux @ 0x40000000", expdb), the very start of DRAM. The loader and fbdiag put
+their stacks below the load address (_start - 0x8000/0x10000/0x18000), which on
+MT6768 (entered at 0x40080000) was DRAM and here is not: both device runs went
+astray (fbdiag drew, never reached Android). Reproduced in QEMU by entering at
+0x40000000 with x0 = the tree, as LK does: old code hangs, new code boots the
+tablet's stock 6.1.78 GKI kernel (fbdiag and the loader's Android path).
+
+- stacks: main _start+0x38000..0x40000, faults ..0x38000, watcher ..0x30000,
+  inside the padding below Android's Image; link.ld asserts the program ends
+  below _start+0x28000.
+- SCTLR.I on at entry (MMU off): LK leaves the instruction cache off.
+- dbg_ticks reads CNTVCT (not CNTPCT, which an EL2 hypervisor may trap).
+- wdt_reset tries PSCI SYSTEM_RESET first. fbdiag no longer arms the watchdog
+  by default (FBDIAG_NO_RESET=1): it writes its report to ramoops and chains to
+  Android; colour bands along the framebuffer's first lines mark its stage.
+- fbdiag accepts an OVL pitch up to 16 KB.
+---
+ loader/fbdiag.c       | 36 +++++++++++++++++++++++++++++++++++-
+ loader/fbdiag_start.S | 21 +++++++++++++++++++--
+ loader/link.ld        |  5 +++++
+ loader/mtkdbg.h       |  9 +++++++--
+ loader/start.S        | 27 ++++++++++++++++++++++-----
+ 5 files changed, 88 insertions(+), 10 deletions(-)
+
+diff --git a/loader/fbdiag.c b/loader/fbdiag.c
+index 350fbc4..f392032 100644
+--- a/loader/fbdiag.c
++++ b/loader/fbdiag.c
+@@ -124,6 +124,8 @@ static void bar(uint32_t y, uint32_t color, const char *label)
+ 	fbc.base = saved_base;
+ }
+ 
++static void stage(uint32_t color);
++
+ static void __attribute__((noreturn)) chain_android(void)
+ {
+ 	const volatile uint32_t *img = (const volatile uint32_t *)((uint64_t)_start + CHAIN_OFFSET);
+@@ -139,6 +141,7 @@ static void __attribute__((noreturn)) chain_android(void)
+ 	const volatile uint32_t *hdr = (const volatile uint32_t *)_start;
+ 	image_size = ((uint64_t)hdr[11] << 32 | hdr[10]);
+ 	image_size = (image_size + 7) & ~7ULL;
++	stage(0xff0040ffu);     /* blue: copying Android's kernel */
+ 	dbg_puts("chaining to Android kernel, ");
+ 	dbg_dec(image_size);
+ 	dbg_puts(" bytes\n");
+@@ -180,6 +183,11 @@ void fbdiag_fault(uint64_t vec, uint64_t esr, uint64_t elr, uint64_t far)
+ #define MARKER_PA     HAKIOS_FBDIAG_MARKER       /* the board file's [fbdiag] */
+ #define MARKER_PHASE2 0x32474946u /* "FIG2" */
+ #define WDT_SECONDS   10
++/* 1: report and start Android, with no watchdog phase (the default: a reset that fails strands the
++ * tablet in fbdiag). 0: the DRAM-retention test across a watchdog reset (phase 2). */
++#ifndef FBDIAG_NO_RESET
++#define FBDIAG_NO_RESET 1
++#endif
+ 
+ static const uint64_t probe_pa[] = HAKIOS_FBDIAG_PROBES;
+ #define PROBE_WORDS 256
+@@ -231,8 +239,25 @@ static void phase2(void)
+ 	dbg_puts("phase 2 done\n");
+ }
+ 
++/*
++ * How far it got, readable on any panel: a band of colour along the framebuffer's first lines (on the
++ * TB375FC, whose portrait framebuffer is shown landscape, a band along one long edge of the screen,
++ * readable when the text is not). Red: started; yellow: reported; blue: copying Android's kernel;
++ * the band stays blue if that kernel does not start.
++ */
++static void stage(uint32_t color)
++{
++	for (uint32_t y = 0; y < 40; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(LK_FB_BASE + (uint64_t)y * LK_FB_PITCH);
++		for (uint32_t x = 0; x < PANEL_W; x++) {
++			row[x] = color;
++		}
++	}
++}
++
+ void fbdiag_main(uint64_t dtb)
+ {
++	stage(0xffff0000u);     /* red */
+ 	/* Phase 2 also when only the reset status says "watchdog": no reset loop if DRAM is lost. */
+ 	uint32_t wdt_status = rd32(TOPRGU_BASE + 0x0c);
+ 	int second = rd32(MARKER_PA) == MARKER_PHASE2 || (wdt_status & 0x80000000u);
+@@ -249,7 +274,7 @@ void fbdiag_main(uint64_t dtb)
+ 	uint32_t l0_con = rd32(OVL0_BASE + OVL_L0_CON);
+ 	uint64_t fb = LK_FB_BASE;
+ 	uint32_t pitch = LK_FB_PITCH;
+-	if (l0_addr >= LK_FB_BASE && l0_addr < LK_FB_BASE + LK_FB_SIZE && l0_pitch >= PANEL_W * 4 && l0_pitch <= 4096) {
++	if (l0_addr >= LK_FB_BASE && l0_addr < LK_FB_BASE + LK_FB_SIZE && l0_pitch >= PANEL_W * 4 && l0_pitch <= 16384) {
+ 		fb = l0_addr;
+ 		pitch = l0_pitch;
+ 	}
+@@ -330,6 +355,15 @@ void fbdiag_main(uint64_t dtb)
+ 	dbg_hex(rd32(TOPRGU_LENGTH), 8);
+ 	dbg_putc('\n');
+ 
++#if FBDIAG_NO_RESET
++	/* No reset at all: the report is in ramoops' console zone, and Android shows it as
++	 * /sys/fs/pstore/console-ramoops-0. A tablet that a reset does not bring back (MT6897: the
++	 * watchdog written from EL1 did nothing, and fbdiag waited for ever) never gets stuck here. */
++	stage(0xffffff00u);     /* yellow: the report is written */
++	dbg_puts("no reset in this build (FBDIAG_NO_RESET): Android in 3 s\n");
++	dbg_delay_ms(3000);
++	chain_android();
++#endif
+ 	/* LENGTH: timeout in units of 512 ticks of 32 kHz in bits 15:5, key 0x08. MODE: key, EN. */
+ 	wr32(MARKER_PA, MARKER_PHASE2);
+ 	wr32(TOPRGU_LENGTH, ((WDT_SECONDS * 32768u / 512u) << 5) | 0x8u);
+diff --git a/loader/fbdiag_start.S b/loader/fbdiag_start.S
+index a6d70d8..dfeb002 100644
+--- a/loader/fbdiag_start.S
++++ b/loader/fbdiag_start.S
+@@ -22,6 +22,23 @@ entry:
+     msr     daifset, #0xf
+     mov     x19, x0
+ 
++    /* The instruction cache on (SCTLR.I; allowed with the MMU off). MT6897's LK leaves it off, and
++     * every instruction fetched from DRAM made this program crawl for minutes. */
++    mrs     x1, CurrentEL
++    lsr     x1, x1, #2
++    cmp     x1, #2
++    b.ne    41f
++    mrs     x2, sctlr_el2
++    orr     x2, x2, #0x1000
++    msr     sctlr_el2, x2
++    b       42f
++41: mrs     x2, sctlr_el1
++    orr     x2, x2, #0x1000
++    msr     sctlr_el1, x2
++42: ic      iallu
++    dsb     sy
++    isb
++
+     /* run where LK put us: position independent, as the loader (start.S) */
+     adr     x20, _start
+     ldr     x21, =_start
+@@ -57,7 +74,7 @@ entry:
+ 1:  msr     vbar_el1, x2
+ 2:
+     adr     x0, _start
+-    sub     x0, x0, #0x8000
++    add     x0, x0, #0x40000      /* the stack: inside our own image, below Android's Image (CHAIN_OFFSET) */
+     mov     sp, x0
+ 
+     ldr     x0, =__bss_start
+@@ -114,7 +131,7 @@ fault_common:
+     mrs     x2, elr_el1
+     mrs     x3, far_el1
+ 2:  adr     x5, _start
+-    sub     sp, x5, #0x10000
++    add     sp, x5, #0x38000      /* the fault stack, inside the image */
+     bl      fbdiag_fault
+ 3:  wfe
+     b       3b
+diff --git a/loader/link.ld b/loader/link.ld
+index c27268f..6b52717 100644
+--- a/loader/link.ld
++++ b/loader/link.ld
+@@ -40,3 +40,8 @@ SECTIONS
+     . = ALIGN(16);
+     __loader_end = .;
+ }
++
++/* The stacks live inside the image, between the program and Android's Image at CHAIN_OFFSET
++ * (start.S, fbdiag_start.S): main 0x38000..0x40000, faults 0x30000..0x38000, watcher 0x28000..0x30000.
++ * Not below the load address: MT6897's LK enters at 0x40000000, the very start of DRAM. */
++ASSERT(__bss_end - _start <= 0x28000, "the program and its BSS must end below _start + 0x28000 (the stacks)")
+diff --git a/loader/mtkdbg.h b/loader/mtkdbg.h
+index 8936205..aabfa02 100644
+--- a/loader/mtkdbg.h
++++ b/loader/mtkdbg.h
+@@ -60,7 +60,9 @@ static inline void wr32(uint64_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+ static inline uint64_t dbg_ticks(void)
+ {
+ 	uint64_t v;
+-	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v));
++	/* the virtual counter: what Linux reads at EL1, never trapped. The physical one may be trapped by
++	 * the hypervisor at EL2 (MT6897: GenieZone; CNTHCTL_EL2.EL1PCTEN), whose fault would loop here. */
++	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
+ 	return v;
+ }
+ 
+@@ -94,9 +96,12 @@ static inline void wdt_disable(void)
+ 	wr32(TOPRGU_MODE, TOPRGU_MODE_KEY);
+ }
+ 
+-/* A warm reset, as Linux's mtk_wdt_restart does it: DRAM (and so pstore) survives. */
++/* A warm reset. PSCI SYSTEM_RESET first: it is how Android reboots, and on MT6897 (GenieZone at EL2)
++ * TOPRGU written from EL1 did not reset the tablet. Then TOPRGU, as Linux's mtk_wdt_restart does it. */
+ static inline void __attribute__((noreturn)) wdt_reset(void)
+ {
++	register uint64_t x0 __asm__("x0") = 0x84000009u;     /* PSCI SYSTEM_RESET */
++	__asm__ volatile("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+ 	wr32(TOPRGU_SWRST, TOPRGU_SWRST_KEY);
+ 	for (;;) {
+ 		__asm__ volatile("wfe");
+diff --git a/loader/start.S b/loader/start.S
+index a4ff7cc..f6a28c7 100644
+--- a/loader/start.S
++++ b/loader/start.S
+@@ -33,6 +33,23 @@ primary_entry:
+     msr     daifset, #0xf
+     mov     x19, x0
+ 
++    /* The instruction cache on (SCTLR.I; allowed with the MMU off). MT6897's LK leaves it off, and
++     * code fetched instruction by instruction from DRAM runs a hundred times slower. */
++    mrs     x1, CurrentEL
++    lsr     x1, x1, #2
++    cmp     x1, #2
++    b.ne    41f
++    mrs     x2, sctlr_el2
++    orr     x2, x2, #0x1000
++    msr     sctlr_el2, x2
++    b       42f
++41: mrs     x2, sctlr_el1
++    orr     x2, x2, #0x1000
++    msr     sctlr_el1, x2
++42: ic      iallu
++    dsb     sy
++    isb
++
+     /*
+      * Run where LK put us. The loader is linked at the board's kernel_load, but a GKI boot image
+      * (header v4, Image flags "anywhere") may be placed elsewhere by LK. The build links it as a
+@@ -72,9 +89,9 @@ primary_entry:
+     b       20f
+ 10: msr     vbar_el1, x2
+ 20:
+-    /* Stack just below the load address (0x40078000), BSS cleared */
++    /* Stack inside the image (link.ld: MT6897 LK enters at 0x40000000, the start of DRAM), BSS cleared */
+     adr     x0, _start
+-    sub     x0, x0, #0x8000
++    add     x0, x0, #0x40000      /* the stack: inside our own image, below Android's Image (CHAIN_OFFSET) */
+     mov     sp, x0
+     ldr     x0, =__bss_start
+     ldr     x1, =__bss_end
+@@ -198,7 +215,7 @@ xnu_return_stub:
+     mrs     x10, ttbr1_el1
+     str     x10, [x9, #24]
+     adr     x9, _start
+-    sub     sp, x9, #0x8000
++    add     sp, x9, #0x40000
+     mov     x0, x19
+     mov     x1, x20
+     mov     x2, x21
+@@ -268,7 +285,7 @@ watcher_entry:
+     add     x9, x9, :lo12:mtk_vectors
+     msr     vbar_el1, x9
+     adr     x9, _start
+-    sub     sp, x9, #0x18000
++    add     sp, x9, #0x30000      /* the watcher's stack, inside the image */
+     bl      watcher_main
+ 1:  wfe
+     b       1b
+@@ -375,7 +392,7 @@ fault_common:
+     mrs     x2, elr_el1
+     mrs     x3, far_el1
+ 2:  adr     x5, _start
+-    sub     sp, x5, #0x10000
++    add     sp, x5, #0x38000      /* the fault stack, inside the image */
+     bl      loader_fault
+ 3:  wfe
+     b       3b
+-- 
+2.43.0
+

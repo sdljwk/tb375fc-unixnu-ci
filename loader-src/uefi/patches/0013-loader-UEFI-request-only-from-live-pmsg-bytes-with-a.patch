@@ -1,0 +1,902 @@
+From ff0468cbf26e6d7cbd62ce4960e6af2cd3399546 Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 19:16:33 +0900
+Subject: [PATCH 13/17] loader: UEFI request only from live pmsg bytes, with a
+ nonce no replayed snapshot can reuse
+
+After the pre-test review of the one-shot UEFI start:
+- pmsg (loader/pmsgreq.h): the persistent_ram header is checked (sig, start < cap, start <= size <= cap)
+  and only the live bytes, data[start..size) then data[0..start), are searched, a token split by the
+  ring's end included. Every live HAKIOS:BOOT-UEFI and HAKIOS:BOOT-XNU is wiped in one pass; stale
+  bytes never select a path. The probes' flags use the same reading.
+- Durable: each wiped byte, the run marker, the nonce record, the console and the copy stub with its
+  parameters are cleaned to the point of coherency before the jump; dcache_clean_range takes the line
+  size from CTR_EL0 instead of assuming 64 bytes.
+- Bounds: uefi_find checks every offset against image_size before reading; the FD must land inside the
+  image LK loaded; the FD, its source and the stub must not meet the whole pstore region (board file
+  [ramoops] region, optional; tb375fc 0x48090000 + 0xe0000), LK's DTB (its totalsize), the marker's
+  4 KiB, the scratch 2 MiB or XNU's log.
+- Replay guard: the request is HAKIOS:BOOT-UEFI:<16 hex digits>; the nonce taken is recorded (three
+  checked copies) at marker + 0x800, outside pstore. The recorded nonce again, or no valid nonce:
+  Android. tools/boot-uefi.sh writes a request with a nonce from the phone's /dev/urandom.
+- tests/pmsgreq_test.c: live bytes, empty ring, wrap, duplicates, bad nonces, bad headers, the record.
+
+---
+ devices/_template/board.toml |   2 +
+ docs/architecture.md         |   7 ++
+ loader/mtkloader.c           | 203 ++++++++++++++++++++++++--------
+ loader/pmsgreq.h             | 222 +++++++++++++++++++++++++++++++++++
+ loader/start.S               |  14 ++-
+ tests/pmsgreq_test.c         | 174 +++++++++++++++++++++++++++
+ tests/run.sh                 |   4 +
+ tools/README.md              |   1 +
+ tools/boards.py              |  11 +-
+ tools/boot-uefi.sh           |  17 +++
+ 10 files changed, 601 insertions(+), 54 deletions(-)
+ create mode 100644 loader/pmsgreq.h
+ create mode 100644 tests/pmsgreq_test.c
+ create mode 100755 tools/boot-uefi.sh
+
+diff --git a/devices/_template/board.toml b/devices/_template/board.toml
+index ed2134b..068e0b0 100644
+--- a/devices/_template/board.toml
++++ b/devices/_template/board.toml
+@@ -41,6 +41,8 @@ features = []
+ # console_size = 0x40000
+ # pmsg = 0x4d0e0000                 # the pmsg zone, after the ftrace zone
+ # pmsg_size = 0x10000
++# region = 0x4d010000              # (optional) the whole pstore region of the tree, which the loader never
++# region_size = 0xe0000             #   overwrites when it moves a firmware down (the UEFI path)
+ 
+ # The panel and LK's framebuffer.
+ # [display]
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 9d840f2..db55350 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -29,6 +29,13 @@ boot ROM -> preloader -> LK (the phone's own, untouched)
+ ramoops' pmsg zone, written from Android by `tools/boot-xnu.sh`, and takes it away: the boot after
+ XNU is Android again. A kernel that hangs costs a power cycle.
+ 
++A boot image made with `chainboot.py --uefi FD` also carries a UEFI firmware volume, which the loader
++starts once on `HAKIOS:BOOT-UEFI:<16 hex digits>` (`tools/boot-uefi.sh`, a fresh random nonce each
++time). Only the live bytes of the pmsg ring count; every request there is wiped and cleaned to memory,
++and the nonce is recorded in DRAM outside pstore (the marker's area), so a request that LK puts back
++from an old pstore snapshot starts Android (`loader/pmsgreq.h`). A cold reset that loses DRAM loses the
++record; then only the wipe protects.
++
+ With `HAKIOS_PAYLOAD=flash` the payload is not in `boot_a` but in the last 96 MiB of the system
+ partition, and the loader reads it from there ([building.md](building.md)).
+ 
+diff --git a/loader/mtkloader.c b/loader/mtkloader.c
+index 62ea0d5..9c20831 100644
+--- a/loader/mtkloader.c
++++ b/loader/mtkloader.c
+@@ -28,6 +28,7 @@
+ #include "mtkspi.h"
+ #include "tcm.h"
+ #include "identity.h"
++#include "pmsgreq.h"
+ 
+ /* XNU's view of memory: one contiguous range that nothing else (LK, Android, TEE, ATF, the
+  * framebuffer) uses: the board file's [loader] xnu_base and xnu_size. */
+@@ -3141,45 +3142,44 @@ static void touch_hand_back(void)
+  * (tools/boot-xnu.sh): ramoops keeps it in its pmsg zone across the reboot, where this finds it
+  * and wipes it, so the boot after XNU is Android again.
+  */
+-static const char boot_xnu_flag[] = "HAKIOS:BOOT-XNU";
++/* (the requests and how the live bytes of the ring are found: pmsgreq.h) */
++
++/* A wiped byte goes to the point of coherency, so that no later snapshot of the zone, LK's included, sees the token. */
++static void pmsg_touched(volatile char *p)
++{
++	dcache_clean_range((uint64_t)(uintptr_t)p, 1);
++}
+ 
+ /*
+- * Whether Android left `flag` in the pmsg zone before rebooting, and if so wipe it, so it is taken
+- * once: a run that hangs costs one reboot, after which the loader finds nothing and starts Android.
++ * Whether Android left `flag` in the live bytes of the pmsg zone before rebooting, and if so wipe
++ * every copy, so it is taken once: a run that hangs costs one reboot, after which the loader finds
++ * nothing and starts Android. (For the probes; the UEFI and XNU requests: pmsg_requests.)
+  */
+-static int pmsg_take(const char *flag, uint32_t n)
++static int __attribute__((unused)) pmsg_take(const char *flag, uint32_t n)
+ {
+-	volatile struct ramoops_hdr *h = (volatile struct ramoops_hdr *)RAMOOPS_PMSG;
+-	volatile char *d = (volatile char *)(RAMOOPS_PMSG + sizeof(struct ramoops_hdr));
+-	uint32_t cap = RAMOOPS_PMSG_SIZE - sizeof(struct ramoops_hdr);
+-	int found = 0;
++	struct pmsg_ring r;
+ 
+-	if (h->sig != RAMOOPS_SIG || h->size > cap) {
++	if (!pmsg_ring_init(&r, (volatile void *)RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE, RAMOOPS_SIG)) {
+ 		return 0;
+ 	}
+-	for (uint32_t at = 0; at + n <= cap; at++) {
+-		uint32_t k = 0;
+-		while (k < n && d[at + k] == flag[k]) {
+-			k++;
+-		}
+-		if (k == n) {
+-			for (k = 0; k < n; k++) {
+-				d[at + k] = '-';
+-			}
+-			found = 1;
+-		}
+-	}
+-	return found;
++	return pmsg_take_flag(&r, flag, n, pmsg_touched) != 0;
+ }
+ 
+-static int xnu_requested(void)
++/* Every UEFI and XNU request in the live bytes: counted, wiped and cleaned to the point of coherency. */
++static void pmsg_requests(struct pmsg_requests *q)
+ {
+-	return pmsg_take(boot_xnu_flag, sizeof(boot_xnu_flag) - 1);
++	struct pmsg_ring r;
++
++	q->xnu = q->uefi_valid = q->uefi_invalid = 0;
++	q->uefi_nonce = 0;
++	if (pmsg_ring_init(&r, (volatile void *)RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE, RAMOOPS_SIG)) {
++		pmsg_take_requests(&r, q, pmsg_touched);
++	}
+ }
+ 
+-static int boot_choice(void)
++static int boot_choice(int requested)
+ {
+-	int xnu = MENU_DEFAULT_XNU || xnu_requested();
++	int xnu = MENU_DEFAULT_XNU || requested;
+ 	uint64_t screen = fbc.base;
+ 
+ 	fbc.base = 0;
+@@ -3201,17 +3201,47 @@ static int boot_choice(void)
+ 
+ /*
+  * The UEFI firmware (the TB375FC UEFI FD of UniXNU/Mu-Silicium), once, when Android left
+- * "HAKIOS:BOOT-UEFI" in the pmsg zone (as for XNU above). chainboot.py --uefi puts the FD in the
+- * boot image as "UEFD" {u32 magic, u32 size, u64 base} + the FD: at res3 when there is no XNU payload,
+- * else right after it (16-aligned). The FD runs at its base, where this program runs (0x40000000 on
+- * the MT6897), so uefi_stub (start.S) is copied to the board's chain_stub address with a parameter
+- * block, moves the FD down over us and enters it with LK's registers and SCTLR/VBAR (lk_entry), as
+- * LK entered it through BootShim. The flags are gone by then: a hang and a long press on power come
+- * back here with none, and Android starts.
++ * "HAKIOS:BOOT-UEFI:<16 hex digits>" in the live bytes of the pmsg zone (pmsgreq.h; tools/boot-uefi.sh).
++ * chainboot.py --uefi puts the FD in the boot image as "UEFD" {u32 magic, u32 size, u64 base} + the FD:
++ * at res3 when there is no XNU payload, else right after it (16-aligned). The FD runs at its base,
++ * where this program runs (0x40000000 on the MT6897), so uefi_stub (start.S) is copied to the board's
++ * chain_stub address with a parameter block, moves the FD down over us and enters it with LK's
++ * registers and SCTLR/VBAR (lk_entry), as LK entered it through BootShim.
++ *
++ * Taken once, twice over: every request in the live bytes is wiped and cleaned to the point of
++ * coherency before the jump, and the request's nonce is recorded outside pstore (UEFI_NONCE_PA). A
++ * request whose nonce is the recorded one is a replay (LK can put an old pstore snapshot back) and
++ * starts Android. A hang and a long press on power therefore come back here to Android, as long as
++ * DRAM kept the record or the wipe reached the snapshot. A cold reset that loses DRAM leaves only the wipe.
+  */
+ #define UEFI_MAGIC          0x44464555u /* "UEFD" */
+ #define UEFI_PARAMS_OFF     0x400u      /* the parameter block, after the stub at CHAIN_STUB_PA */
+ #define UEFI_PARAMS_LEN     0x60u
++#define UEFI_STUB_AREA      (UEFI_PARAMS_OFF + UEFI_PARAMS_LEN)
++/*
++ * The last nonce taken: in the 4 KiB the board file gives the run marker (tools/boards.py checks that
++ * area against every other one), above the marker's three words (0..0xc0): MARKER_PA + 0x800..0x8c0.
++ * Outside ramoops/pstore, so LK's restore of a pstore snapshot cannot bring an old value back.
++ */
++#define UEFI_NONCE_PA       (MARKER_PA + 0x800u)
++#define MARKER_AREA         0x1000u     /* (tools/boards.py: marker + 0x1000) */
++#define SCRATCH_AREA        0x200000u   /* (tools/boards.py: scratch + 0x200000) */
++/* the whole pstore region when the board file gives it, else the two zones the loader writes */
++#ifdef HAKIOS_RAMOOPS_REGION
++#define PSTORE_BASE         HAKIOS_RAMOOPS_REGION
++#define PSTORE_SIZE         HAKIOS_RAMOOPS_REGION_SIZE
++#else
++#define PSTORE_BASE         (RAMOOPS_CONSOLE < RAMOOPS_PMSG ? RAMOOPS_CONSOLE : RAMOOPS_PMSG)
++#define PSTORE_SIZE         ((RAMOOPS_CONSOLE < RAMOOPS_PMSG ? RAMOOPS_PMSG + RAMOOPS_PMSG_SIZE : \
++                              RAMOOPS_CONSOLE + RAMOOPS_CONSOLE_SIZE) - PSTORE_BASE)
++#endif
++/* an image_size larger than this is not one chainboot.py wrote */
++#define UEFI_IMAGE_MAX      0x10000000ull
++/* LK's device tree: its header's totalsize; this much when the header is not one */
++#define DTB_FALLBACK_SIZE   0x400000u
++
++_Static_assert(0x800u + UEFI_NONCE_COPIES * UEFI_NONCE_STRIDE <= MARKER_AREA, "the nonce record stays in the marker's area");
++_Static_assert(sizeof(struct uefi_nonce_rec) <= UEFI_NONCE_STRIDE, "a record copy fits its stride");
+ 
+ struct uefi_header {
+ 	uint32_t magic;
+@@ -3222,22 +3252,25 @@ struct uefi_header {
+ extern char uefi_stub[], uefi_stub_end[];
+ extern uint64_t lk_entry[8];    /* start.S: LK's x0..x3, DAIF, SP, SCTLR, VBAR */
+ 
+-static const char boot_uefi_flag[] = "HAKIOS:BOOT-UEFI";
+-
++/* Every offset is checked against the image's own size (image_size, which chainboot.py makes cover
++ * everything) before anything there is read. */
+ static const struct uefi_header *uefi_find(void)
+ {
+ 	const volatile uint64_t *hdr = (const volatile uint64_t *)_start;
+-	uint64_t off = hdr[6]; /* res3 */
++	uint64_t image_size = hdr[2], off = hdr[6]; /* image_size, res3 */
+ 
+-	if (off == 0 || (off & 15)) {
++	if (image_size > UEFI_IMAGE_MAX || off == 0 || (off & 15) || off + sizeof(struct uefi_header) > image_size) {
+ 		return NULL;
+ 	}
+ 	const volatile struct payload_header *ph = (const volatile struct payload_header *)((uint64_t)_start + off);
+ 	if (ph->magic == PAYLOAD_MAGIC) {
+-		off += (sizeof(struct payload_header) + ph->size + 15) & ~15ULL;
++		off += (sizeof(struct payload_header) + (uint64_t)ph->size + 15) & ~15ULL;
++		if (off + sizeof(struct uefi_header) > image_size) {
++			return NULL;
++		}
+ 	}
+ 	const volatile struct uefi_header *uh = (const volatile struct uefi_header *)((uint64_t)_start + off);
+-	if (uh->magic != UEFI_MAGIC || off + sizeof(*uh) + uh->size > hdr[2]) { /* image_size covers it */
++	if (uh->magic != UEFI_MAGIC || off + sizeof(*uh) + (uint64_t)uh->size > image_size) {
+ 		return NULL;
+ 	}
+ 	return (const struct uefi_header *)uh;
+@@ -3248,11 +3281,59 @@ static int ranges_meet(uint64_t a, uint64_t alen, uint64_t b, uint64_t blen)
+ 	return a < b + blen && b < a + alen;
+ }
+ 
+-static void boot_uefi(void)
++static uint32_t be32(const volatile uint8_t *p)
++{
++	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
++}
++
++/* LK's device tree, all of it: the FDT header's totalsize (bounded), else a generous window */
++static uint64_t dtb_size(uint64_t dtb)
++{
++	const volatile uint8_t *h = (const volatile uint8_t *)dtb;
++	uint32_t total;
++
++	if (dtb == 0 || be32(h) != 0xd00dfeedu) {
++		return DTB_FALLBACK_SIZE;
++	}
++	total = be32(h + 4);
++	return total >= 40 && total <= 0x4000000u ? total : DTB_FALLBACK_SIZE;
++}
++
++/* What must not be overwritten (by the FD's copy) or meet the stub: NULL when [a, a + n) is clear of all. */
++static const char *uefi_area_clash(uint64_t a, uint64_t n)
++{
++	if (ranges_meet(a, n, PSTORE_BASE, PSTORE_SIZE) || ranges_meet(a, n, RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE) ||
++	    ranges_meet(a, n, RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE)) {
++		return "ramoops/pstore";
++	}
++	if (ranges_meet(a, n, lk_entry[0], dtb_size(lk_entry[0]))) {
++		return "LK's device tree";
++	}
++	if (ranges_meet(a, n, MARKER_PA, MARKER_AREA)) {
++		return "the run marker and the nonce record";
++	}
++	if (ranges_meet(a, n, HAKIOS_LOADER_SCRATCH, SCRATCH_AREA)) {
++		return "the board's scratch";
++	}
++	if (ranges_meet(a, n, PANIC_LOG_BASE, HAKIOS_LOADER_PANIC_LOG_SIZE)) {
++		return "XNU's log";
++	}
++	return NULL;
++}
++
++/* Nothing of it may stay only in a cache: to the point of coherency, completed (dsb in the helper). */
++static void uefi_durable(uint64_t a, uint64_t n)
++{
++	dcache_clean_range(a, n);
++}
++
++/* Returns only when it cannot start the FD (the reason is said): the caller starts Android. */
++static void boot_uefi(uint64_t nonce)
+ {
+ 	const struct uefi_header *uh = uefi_find();
+ 	uint64_t screen = fbc.base;
+-	const char *why = NULL;
++	const char *why = NULL, *clash = NULL;
++	const volatile uint64_t *hdr = (const volatile uint64_t *)_start;
+ 
+ 	fbc.base = 0;
+ 	dbg_puts("boot: UEFI (requested)\n");
+@@ -3267,16 +3348,21 @@ static void boot_uefi(void)
+ 		why = "is not 16-aligned";
+ 	} else if (dst > src) {
+ 		why = "has its base above where it is";
+-	} else if (stub_len > UEFI_PARAMS_OFF || ranges_meet(CHAIN_STUB_PA, UEFI_PARAMS_OFF + UEFI_PARAMS_LEN, dst, len) ||
+-	    ranges_meet(CHAIN_STUB_PA, UEFI_PARAMS_OFF + UEFI_PARAMS_LEN, src, len)) {
++	} else if (dst < KERNEL_PA || dst + len > KERNEL_PA + hdr[2]) {
++		why = "would land outside the image LK loaded (only this program and its Image may be overwritten)";
++	} else if (stub_len > UEFI_PARAMS_OFF || ranges_meet(CHAIN_STUB_PA, UEFI_STUB_AREA, dst, len) ||
++	    ranges_meet(CHAIN_STUB_PA, UEFI_STUB_AREA, src, len) || ranges_meet(CHAIN_STUB_PA, UEFI_STUB_AREA, KERNEL_PA, hdr[2])) {
+ 		why = "meets the copy stub";
+-	} else if (ranges_meet(dst, len, RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE) || ranges_meet(dst, len, RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE) ||
+-	    ranges_meet(dst, len, lk_entry[0], 1)) {
+-		why = "would overwrite ramoops or LK's device tree";
++	} else if ((clash = uefi_area_clash(dst, len)) || (clash = uefi_area_clash(src, len)) ||
++	    (clash = uefi_area_clash(CHAIN_STUB_PA, UEFI_STUB_AREA))) {
++		why = "or its stub would overwrite ";
+ 	}
+ 	if (why) {
+ 		out("boot: the UEFI FD ");
+ 		out(why);
++		if (clash) {
++			out(clash);
++		}
+ 		out(": Android\n");
+ 		return;
+ 	}
+@@ -3286,6 +3372,8 @@ static void boot_uefi(void)
+ 	out_hex(src);
+ 	out(" -> ");
+ 	out_hex(dst);
++	out(", nonce ");
++	out_hex(nonce);
+ 	out(", x0 ");
+ 	out_hex(lk_entry[0]);
+ 	out(" SCTLR ");
+@@ -3306,6 +3394,10 @@ static void boot_uefi(void)
+ 	dbg_delay_ms(1000);
+ 
+ 	marker_set(0);
++	uefi_nonce_record((volatile void *)UEFI_NONCE_PA, nonce);
++	uefi_durable(MARKER_PA, 192);
++	uefi_durable(UEFI_NONCE_PA, UEFI_NONCE_COPIES * UEFI_NONCE_STRIDE);
++	uefi_durable(RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE);  /* (the log lines above, for after a hang) */
+ 	volatile uint32_t *d = (volatile uint32_t *)CHAIN_STUB_PA;
+ 	const volatile uint32_t *s = (const volatile uint32_t *)uefi_stub;
+ 	for (uint64_t i = 0; i < stub_len / 4; i++) {
+@@ -3318,6 +3410,7 @@ static void boot_uefi(void)
+ 	for (int i = 0; i < 8; i++) {
+ 		p[3 + i] = lk_entry[i];  /* x0..x3, DAIF, SP, SCTLR, VBAR */
+ 	}
++	uefi_durable(CHAIN_STUB_PA, UEFI_STUB_AREA);
+ 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+ 	void (*stub)(uint64_t) = (void *)CHAIN_STUB_PA;
+ 	stub(CHAIN_STUB_PA + UEFI_PARAMS_OFF);
+@@ -3729,12 +3822,22 @@ void mtkloader_main(uint64_t dtb)
+ 	wdt_disable();
+ 	chain_android();
+ #endif
+-	if (pmsg_take(boot_uefi_flag, sizeof(boot_uefi_flag) - 1)) {
+-		(void)xnu_requested();  /* one request at a time: after the UEFI, whatever happens, Android */
+-		boot_uefi();            /* returns only when it cannot start the FD: Android, as below */
++	struct pmsg_requests req;
++	pmsg_requests(&req);    /* every live request wiped, made durable; none: as before, Android */
++	if (req.uefi_valid || req.uefi_invalid) {
++		/* one request at a time: an XNU one beside it is dropped; after the UEFI, whatever happens, Android */
++		if (!req.uefi_valid) {
++			out("boot: UEFI requested without a nonce (HAKIOS:BOOT-UEFI:<16 hex digits>): Android\n");
++		} else if (uefi_nonce_seen((volatile const void *)UEFI_NONCE_PA, req.uefi_nonce)) {
++			out("boot: UEFI request with the nonce already taken ");
++			out_hex(req.uefi_nonce);
++			out(" (a replayed pstore snapshot): Android\n");
++		} else {
++			boot_uefi(req.uefi_nonce);  /* returns only when it cannot start the FD */
++		}
+ 		chain_android();
+ 	}
+-	if (!boot_choice()) {
++	if (!boot_choice(req.xnu != 0)) {
+ 		chain_android();
+ 	}
+ 	fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
+diff --git a/loader/pmsgreq.h b/loader/pmsgreq.h
+new file mode 100644
+index 0000000..6689f2a
+--- /dev/null
++++ b/loader/pmsgreq.h
+@@ -0,0 +1,222 @@
++/*
++ * Requests Android leaves for the loader in ramoops' pmsg zone, which keeps them across a reboot.
++ * Plain C, no hardware: mtkloader.c uses it on the zone, tests/pmsgreq_test.c on made-up rings.
++ *
++ * The zone is a Linux persistent_ram buffer: {u32 sig, u32 start, u32 size} and `cap` data bytes.
++ * `size` bytes are held. `start` is where the next byte goes. The oldest byte is at `start` once
++ * the ring has wrapped, so the live bytes in order are data[start..size) and then data[0..start).
++ * Linux takes the zone as valid only when start <= size <= cap. Only these live bytes are searched:
++ * what lies outside them is stale (an old run, a cleared header) and never selects a path.
++ *
++ * Requests:
++ *   HAKIOS:BOOT-UEFI:<16 hex digits>   the UEFI firmware once. The digits are a nonce: the loader
++ *                                      records the last one it took, outside pstore, and refuses
++ *                                      a request with that nonce again. This covers a request
++ *                                      replayed from a pstore snapshot that LK restores.
++ *   HAKIOS:BOOT-UEFI (no valid nonce)  refused: Android
++ *   HAKIOS:BOOT-XNU                    Darwin/XNU once
++ * Every live match of either is wiped ('-' over all of its bytes), the nonce digits included. A
++ * token split by the end of the buffer is a match like any other.
++ */
++#ifndef PMSGREQ_H
++#define PMSGREQ_H
++#include <stdint.h>
++
++#define PMSG_HDR_SIZE      12u
++#define PMSG_UEFI_TOKEN    "HAKIOS:BOOT-UEFI"
++#define PMSG_UEFI_LEN      16u
++#define PMSG_NONCE_DIGITS  16u
++#define PMSG_XNU_TOKEN     "HAKIOS:BOOT-XNU"
++#define PMSG_XNU_LEN       15u
++
++struct pmsg_ring {
++	volatile char *d;
++	uint32_t cap, start, size;
++};
++
++/* Called for each byte that was wiped, so that the caller can make the write durable (a D-cache clean). */
++typedef void (*pmsg_touch_fn)(volatile char *p);
++
++struct pmsg_requests {
++	uint32_t xnu;             /* XNU tokens wiped */
++	uint32_t uefi_valid;      /* UEFI tokens with a nonce, wiped */
++	uint32_t uefi_invalid;    /* UEFI tokens without a valid nonce, wiped */
++	uint64_t uefi_nonce;      /* the nonce of the last valid one, in the order the bytes were written */
++};
++
++/* 1 if the zone of zone_size bytes holds a valid ring with the signature sig; its header is read once */
++static inline int pmsg_ring_init(struct pmsg_ring *r, volatile void *zone, uint32_t zone_size, uint32_t sig)
++{
++	volatile uint32_t *h = (volatile uint32_t *)zone;
++	uint32_t s, start, size, cap;
++
++	if (zone_size <= PMSG_HDR_SIZE) {
++		return 0;
++	}
++	s = h[0];
++	start = h[1];
++	size = h[2];
++	cap = zone_size - PMSG_HDR_SIZE;
++	if (s != sig || size > cap || start > size || start >= cap) {
++		return 0;
++	}
++	r->d = (volatile char *)zone + PMSG_HDR_SIZE;
++	r->cap = cap;
++	r->start = start;
++	r->size = size;
++	return 1;
++}
++
++/* where the i-th live byte (0 = the oldest, i < size) is in the data area */
++static inline uint32_t pmsg_phys(const struct pmsg_ring *r, uint32_t i)
++{
++	uint32_t first = r->size - r->start;
++
++	return i < first ? r->start + i : i - first;
++}
++
++static inline char pmsg_at(const struct pmsg_ring *r, uint32_t i)
++{
++	return r->d[pmsg_phys(r, i)];
++}
++
++static inline void pmsg_wipe(const struct pmsg_ring *r, uint32_t i, uint32_t n, pmsg_touch_fn touch)
++{
++	for (uint32_t k = 0; k < n && i + k < r->size; k++) {
++		volatile char *p = &r->d[pmsg_phys(r, i + k)];
++		*p = '-';
++		if (touch) {
++			touch(p);
++		}
++	}
++}
++
++/* 1 if the n live bytes at i are s */
++static inline int pmsg_match(const struct pmsg_ring *r, uint32_t i, const char *s, uint32_t n)
++{
++	if (i > r->size || r->size - i < n) {
++		return 0;
++	}
++	for (uint32_t k = 0; k < n; k++) {
++		if (pmsg_at(r, i + k) != s[k]) {
++			return 0;
++		}
++	}
++	return 1;
++}
++
++static inline int pmsg_hex(char c)
++{
++	if (c >= '0' && c <= '9') {
++		return c - '0';
++	}
++	if (c >= 'a' && c <= 'f') {
++		return c - 'a' + 10;
++	}
++	if (c >= 'A' && c <= 'F') {
++		return c - 'A' + 10;
++	}
++	return -1;
++}
++
++/* Every live match of flag (n bytes): wiped. Returns how many. For other requests than the two above. */
++static inline uint32_t pmsg_take_flag(const struct pmsg_ring *r, const char *flag, uint32_t n, pmsg_touch_fn touch)
++{
++	uint32_t found = 0;
++
++	if (n == 0) {
++		return 0;
++	}
++	for (uint32_t at = 0; at < r->size; at++) {
++		if (pmsg_at(r, at) == flag[0] && pmsg_match(r, at, flag, n)) {
++			pmsg_wipe(r, at, n, touch);
++			found++;
++			at += n - 1;
++		}
++	}
++	return found;
++}
++
++/* One pass over the live bytes: every UEFI and XNU request is counted and wiped. */
++static inline void pmsg_take_requests(const struct pmsg_ring *r, struct pmsg_requests *q, pmsg_touch_fn touch)
++{
++	q->xnu = q->uefi_valid = q->uefi_invalid = 0;
++	q->uefi_nonce = 0;
++	for (uint32_t at = 0; at < r->size; at++) {
++		if (pmsg_at(r, at) != 'H') {
++			continue;
++		}
++		if (pmsg_match(r, at, PMSG_UEFI_TOKEN, PMSG_UEFI_LEN)) {
++			uint32_t n = PMSG_UEFI_LEN, digits = 0;
++			uint64_t nonce = 0;
++			if (at + n < r->size && pmsg_at(r, at + n) == ':') {
++				n++;
++				while (at + n < r->size && digits < PMSG_NONCE_DIGITS + 1 && pmsg_hex(pmsg_at(r, at + n)) >= 0) {
++					if (digits < PMSG_NONCE_DIGITS) {
++						nonce = nonce << 4 | (uint64_t)pmsg_hex(pmsg_at(r, at + n));
++					}
++					digits++;
++					n++;
++				}
++			}
++			/* exactly 16 digits: a 17th (or more) makes it not a nonce of ours */
++			if (digits == PMSG_NONCE_DIGITS) {
++				q->uefi_valid++;
++				q->uefi_nonce = nonce;
++			} else {
++				q->uefi_invalid++;
++			}
++			pmsg_wipe(r, at, n, touch);
++			at += n - 1;
++		} else if (pmsg_match(r, at, PMSG_XNU_TOKEN, PMSG_XNU_LEN)) {
++			q->xnu++;
++			pmsg_wipe(r, at, PMSG_XNU_LEN, touch);
++			at += PMSG_XNU_LEN - 1;
++		}
++	}
++}
++
++/*
++ * The record of the last UEFI nonce taken, kept in DRAM outside pstore (mtkloader.c UEFI_NONCE_PA):
++ * a few copies of {magic, ~magic, nonce, nonce ^ magic-derived check}. A copy counts only when it checks.
++ */
++#define UEFI_NONCE_MAGIC   0x45434e4fu /* "ONCE" */
++#define UEFI_NONCE_COPIES  3
++#define UEFI_NONCE_STRIDE  64u
++
++struct uefi_nonce_rec {
++	uint32_t magic, magic_inv;
++	uint64_t nonce, check;
++};
++
++static inline uint64_t uefi_nonce_check(uint64_t nonce)
++{
++	return ~nonce ^ 0x484b55454649ull ^ ((uint64_t)UEFI_NONCE_MAGIC << 32);
++}
++
++/* 1 if any copy that checks holds this nonce (a replay) */
++static inline int uefi_nonce_seen(volatile const void *base, uint64_t nonce)
++{
++	for (int i = 0; i < UEFI_NONCE_COPIES; i++) {
++		volatile const struct uefi_nonce_rec *c =
++		    (volatile const struct uefi_nonce_rec *)((volatile const char *)base + UEFI_NONCE_STRIDE * i);
++		if (c->magic == UEFI_NONCE_MAGIC && c->magic_inv == ~UEFI_NONCE_MAGIC && c->check == uefi_nonce_check(c->nonce) &&
++		    c->nonce == nonce) {
++			return 1;
++		}
++	}
++	return 0;
++}
++
++static inline void uefi_nonce_record(volatile void *base, uint64_t nonce)
++{
++	for (int i = 0; i < UEFI_NONCE_COPIES; i++) {
++		volatile struct uefi_nonce_rec *c = (volatile struct uefi_nonce_rec *)((volatile char *)base + UEFI_NONCE_STRIDE * i);
++		c->magic = UEFI_NONCE_MAGIC;
++		c->magic_inv = ~UEFI_NONCE_MAGIC;
++		c->nonce = nonce;
++		c->check = uefi_nonce_check(nonce);
++	}
++}
++
++#endif
+diff --git a/loader/start.S b/loader/start.S
+index d8bb58c..3a7ecce 100644
+--- a/loader/start.S
++++ b/loader/start.S
+@@ -400,12 +400,20 @@ mmu_on:
+     isb
+     ret
+ 
+-/* dcache_clean_range(va, len): clean and invalidate to the point of coherency */
++/*
++ * dcache_clean_range(va, len): clean and invalidate to the point of coherency, completed (dsb sy).
++ * By the smallest D-cache line the CPU reports (CTR_EL0.DminLine), not an assumed 64 bytes.
++ */
+ dcache_clean_range:
+     add     x1, x0, x1
+-    bic     x0, x0, #63
++    mrs     x2, ctr_el0
++    ubfx    x2, x2, #16, #4
++    mov     x3, #4
++    lsl     x2, x3, x2              /* the line, in bytes */
++    sub     x3, x2, #1
++    bic     x0, x0, x3
+ 1:  dc      civac, x0
+-    add     x0, x0, #64
++    add     x0, x0, x2
+     cmp     x0, x1
+     b.lo    1b
+     dsb     sy
+diff --git a/tests/pmsgreq_test.c b/tests/pmsgreq_test.c
+new file mode 100644
+index 0000000..6d1b026
+--- /dev/null
++++ b/tests/pmsgreq_test.c
+@@ -0,0 +1,174 @@
++/*
++ * loader/pmsgreq.h on made-up pmsg zones (Linux persistent_ram rings): only the live bytes count,
++ * a token split by the end of the buffer is found, every copy of every request is wiped, a UEFI
++ * request needs its 16-digit nonce, and the nonce record refuses a replay.
++ *
++ *   pmsgreq_test        every case; exit 1 on a failure
++ */
++#define _GNU_SOURCE                     /* memmem */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "pmsgreq.h"
++
++#define SIG  0x43474244u
++#define ZONE 0x1000u
++#define CAP  (ZONE - PMSG_HDR_SIZE)
++
++static int failures;
++#define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
++	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
++
++static unsigned char zone[ZONE];
++static unsigned touched;
++
++static void touch(volatile char *p)
++{
++	(void)p;
++	touched++;
++}
++
++static void ring(uint32_t start, uint32_t size, char fill)
++{
++	uint32_t h[3] = { SIG, start, size };
++	memset(zone, fill, sizeof(zone));
++	memcpy(zone, h, sizeof(h));
++}
++
++/* write s as the newest live bytes of a not-yet-wrapped ring */
++static void append(const char *s)
++{
++	uint32_t *h = (uint32_t *)zone, n = (uint32_t)strlen(s);
++	memcpy(zone + PMSG_HDR_SIZE + h[1], s, n);
++	h[1] += n;
++	h[2] += n;
++}
++
++static int take(struct pmsg_requests *q)
++{
++	struct pmsg_ring r;
++	touched = 0;
++	if (!pmsg_ring_init(&r, zone, ZONE, SIG)) {
++		memset(q, 0, sizeof(*q));
++		return 0;
++	}
++	pmsg_take_requests(&r, q, touch);
++	return 1;
++}
++
++static int has(const char *s)
++{
++	return memmem(zone, sizeof(zone), s, strlen(s)) != NULL;
++}
++
++int main(void)
++{
++	struct pmsg_requests q;
++
++	/* (a) no token */
++	ring(0, 0, 0);
++	append("pmsg: ordinary lines\n");
++	CHECK(take(&q) && !q.uefi_valid && !q.uefi_invalid && !q.xnu && touched == 0, "no request");
++
++	/* (b) a valid token, with an XNU one: both wiped, the nonce read */
++	ring(0, 0, 0);
++	append("x HAKIOS:BOOT-UEFI:0123456789abcdef\nHAKIOS:BOOT-XNU\n");
++	CHECK(take(&q) && q.uefi_valid == 1 && q.uefi_nonce == 0x0123456789abcdefull && q.xnu == 1, "valid token");
++	CHECK(!has("HAKIOS:BOOT") && !has("0123456789abcdef"), "everything of both wiped, the nonce included");
++	CHECK(touched == 33 + 15, "each wiped byte cleaned (%u)", touched);
++
++	/* (d) empty ring (size 0) with a stale token in the dead bytes: nothing */
++	ring(0, 0, 0);
++	memcpy(zone + PMSG_HDR_SIZE + 100, "HAKIOS:BOOT-UEFI:0123456789abcdef", 33);
++	memcpy(zone + PMSG_HDR_SIZE + 200, "HAKIOS:BOOT-XNU", 15);
++	CHECK(take(&q) && !q.uefi_valid && !q.uefi_invalid && !q.xnu, "stale bytes of an empty ring select nothing");
++	CHECK(has("HAKIOS:BOOT-UEFI:0123456789abcdef"), "dead bytes are not touched");
++	/* stale bytes beyond size in a ring that has not wrapped */
++	ring(0, 0, 0);
++	append("live\n");
++	memcpy(zone + PMSG_HDR_SIZE + 64, "HAKIOS:BOOT-UEFI:0123456789abcdef", 33);
++	CHECK(take(&q) && !q.uefi_valid && !q.uefi_invalid, "bytes past size are dead");
++
++	/* (e) a token split by the end of the buffer, in a full ring */
++	{
++		const char *t = "HAKIOS:BOOT-UEFI:fedcba9876543210";
++		uint32_t n = 33, k = 10;                           /* k bytes at the end, the rest at the start */
++		ring(n - k, CAP, '.');
++		memcpy(zone + PMSG_HDR_SIZE + CAP - k, t, k);
++		memcpy(zone + PMSG_HDR_SIZE, t + k, n - k);
++		CHECK(take(&q) && q.uefi_valid == 1 && q.uefi_nonce == 0xfedcba9876543210ull, "split token found");
++		CHECK(memchr(zone + PMSG_HDR_SIZE + CAP - k, 'H', k) == NULL && !has("6543210"), "split token wiped on both sides");
++		CHECK(touched == n, "33 bytes cleaned (%u)", touched);
++		/* the same bytes in a ring whose live part ends before them: not a token */
++		ring(0, 0, '.');
++		append("short\n");
++		memcpy(zone + PMSG_HDR_SIZE + CAP - k, t, k);
++		memcpy(zone + PMSG_HDR_SIZE + 6, t + k, n - k);
++		CHECK(take(&q) && !q.uefi_valid && !q.uefi_invalid, "a split that is not live does not count");
++	}
++
++	/* (f) duplicates: all wiped, the last nonce wins */
++	ring(0, 0, 0);
++	append("HAKIOS:BOOT-UEFI:1111111111111111\nHAKIOS:BOOT-XNU\nHAKIOS:BOOT-UEFI:2222222222222222\nHAKIOS:BOOT-XNU HAKIOS:BOOT-UEFI\n");
++	CHECK(take(&q) && q.uefi_valid == 2 && q.uefi_invalid == 1 && q.xnu == 2 && q.uefi_nonce == 0x2222222222222222ull,
++	    "duplicates counted (%u %u %u)", q.uefi_valid, q.uefi_invalid, q.xnu);
++	CHECK(!has("HAKIOS:BOOT"), "every duplicate wiped");
++
++	/* (g) without a valid nonce */
++	const char *bad[] = { "HAKIOS:BOOT-UEFI\n", "HAKIOS:BOOT-UEFI:\n", "HAKIOS:BOOT-UEFI:0123456789abcde\n",
++		"HAKIOS:BOOT-UEFI:0123456789abcdef0\n", "HAKIOS:BOOT-UEFI:0123456789abcdeg\n", "HAKIOS:BOOT-UEFI;0123456789abcdef\n" };
++	for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++		ring(0, 0, 0);
++		append(bad[i]);
++		CHECK(take(&q) && !q.uefi_valid && q.uefi_invalid == 1 && !has("HAKIOS:BOOT-UEFI"), "no valid nonce: %s", bad[i]);
++	}
++	/* a token cut short by the end of the live bytes */
++	ring(0, 0, 0);
++	append("HAKIOS:BOOT-UEFI:01234567");
++	CHECK(take(&q) && !q.uefi_valid && q.uefi_invalid == 1, "a nonce cut by the end of the live bytes");
++
++	/* bad headers: nothing is read */
++	ring(0, 0, 0);
++	append("HAKIOS:BOOT-UEFI:0123456789abcdef");
++	((uint32_t *)zone)[0] = 0;
++	CHECK(!take(&q), "wrong signature");
++	ring(0, CAP + 1, 0);
++	CHECK(!take(&q), "size > cap");
++	ring(9, 8, 0);
++	CHECK(!take(&q), "start > size");
++	ring(CAP, CAP, 0);
++	CHECK(!take(&q), "start == cap");
++
++	/* other flags (the probes): only live bytes, every copy */
++	{
++		struct pmsg_ring r;
++		ring(0, 0, 0);
++		append("HAKIOS:GPU-PROBE HAKIOS:GPU-PROBE");
++		memcpy(zone + PMSG_HDR_SIZE + 200, "HAKIOS:GPU-PROBE", 16);
++		CHECK(pmsg_ring_init(&r, zone, ZONE, SIG) && pmsg_take_flag(&r, "HAKIOS:GPU-PROBE", 16, NULL) == 2, "two live copies");
++		CHECK(memmem(zone + PMSG_HDR_SIZE + 200, 16, "HAKIOS:GPU-PROBE", 16) != NULL, "the dead copy stays");
++	}
++
++	/* (c) the nonce record: a replay is seen, a new nonce is not, a damaged copy does not count */
++	{
++		static uint64_t rec[UEFI_NONCE_COPIES * UEFI_NONCE_STRIDE / 8];
++		CHECK(!uefi_nonce_seen(rec, 0) && !uefi_nonce_seen(rec, 0x0123456789abcdefull), "no record: nothing seen");
++		uefi_nonce_record(rec, 0x0123456789abcdefull);
++		CHECK(uefi_nonce_seen(rec, 0x0123456789abcdefull), "the recorded nonce is a replay");
++		CHECK(!uefi_nonce_seen(rec, 0x0123456789abcdeeull), "another nonce is not");
++		struct uefi_nonce_rec *c = (struct uefi_nonce_rec *)rec;
++		c[0].check ^= 1;
++		CHECK(uefi_nonce_seen(rec, 0x0123456789abcdefull), "the other copies still count");
++		for (int i = 0; i < UEFI_NONCE_COPIES; i++) {
++			((struct uefi_nonce_rec *)((char *)rec + UEFI_NONCE_STRIDE * i))->magic = 0;
++		}
++		CHECK(!uefi_nonce_seen(rec, 0x0123456789abcdefull), "copies without the magic do not count");
++	}
++
++	if (failures) {
++		printf("pmsgreq_test: %d FAILED\n", failures);
++		return 1;
++	}
++	printf("pmsgreq_test: ok (live bytes, wrap, duplicates, nonces, the record)\n");
++	return 0;
++}
+diff --git a/tests/run.sh b/tests/run.sh
+index 90c428a..975bcdb 100755
+--- a/tests/run.sh
++++ b/tests/run.sh
+@@ -73,6 +73,10 @@ else
+ 	echo "tests: no clang on this machine: the loader was not compiled"
+ fi
+ 
++# the loader's reading of Android's requests in pmsg (loader/pmsgreq.h): live bytes, the ring's wrap, nonces
++"${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -O2 -Iloader tests/pmsgreq_test.c -o "$out/pmsgreq_test"
++"$out/pmsgreq_test"
++
+ # the drivers: each test #includes one driver's .c file and runs it against tests/fakekernel (the kernel
+ # functions it calls, made of ordinary C) and, where it talks to hardware, a model of that hardware.
+ # A test lists its scenarios when run without one; each runs in its own process.
+diff --git a/tools/README.md b/tools/README.md
+index 106d9d5..d7631ba 100644
+--- a/tools/README.md
++++ b/tools/README.md
+@@ -5,6 +5,7 @@
+ | `boards.py`, `device.py`, `minitoml.py` | Board and SoC files: check, status, the generated tables; device packages; the TOML reader for a Python without one |
+ | `components.py`, `lint.sh`, `check-publishable.sh` | `components.toml` against the fetching scripts; the checks of form; what must never be published |
+ | `xnu-cycle.sh`, `boot-xnu.sh`, `system-flash.sh`, `mkpayload.sh` | One run on the phone: the payload, the loader built with the run's flags, `boot_a` written, one XNU boot asked for, the log read back; the system image into its partition |
++| `boot-uefi.sh` | One UEFI start asked for (a boot image with `chainboot.py --uefi`): the request with a fresh nonce into pmsg, a reboot |
+ | `msdc-test.sh`, `touch-probe.sh`, `gpu-probe.sh`, `cam-probe.sh` | The loader's probes, each a flash, one boot and a report (docs/porting.md) |
+ | `fbshot.py`, `fbjpg.py`, `fbrecv.py`, `recording.py`, `sound.py`, `frames.py`, `latency.py` | What a run left in its log or in memory, made into a picture, a video, a sound file, numbers |
+ | `fdtfind.py`, `gpt-carve.py`, `userdata-carve.py`, `android/` | Reading a phone: its device tree, its partition table (new tables are written to files only), small tools run under Android |
+diff --git a/tools/boards.py b/tools/boards.py
+index 9d8d515..839c683 100755
+--- a/tools/boards.py
++++ b/tools/boards.py
+@@ -85,7 +85,9 @@ BOARD_SCHEMA = {
+                'marker': (A, True), 'panic_log': (A, True), 'panic_log_size': (X, True), 'scratch': (A, True),
+                'test_buffer': (A, True), 'core_order': (LIST, True), 'system_partition': (S, True),
+                'big_cores_clock': (B, False)},
+-    'ramoops': {'console': (A, True), 'console_size': (X, True), 'pmsg': (A, True), 'pmsg_size': (X, True)},
++    'ramoops': {'console': (A, True), 'console_size': (X, True), 'pmsg': (A, True), 'pmsg_size': (X, True),
++                # the whole pstore region of the tree (optional): what the loader must never overwrite
++                'region': (A, False), 'region_size': (X, False)},
+     'display': {'fb_base': (A, True), 'fb_size': (A, True), 'fb_pitch': (D, True), 'width': (D, True),
+                 'height': (D, True)},
+     'fbdiag': {'marker': (A, True), 'probes': (ALIST, True), 'dump': (ALIST, False)},
+@@ -352,6 +354,13 @@ def load(problems=None):
+                 areas = []
+             if any(type(v) is not int for area in areas for v in area[1:]):
+                 areas = []          # (a value of the wrong kind: said above)
++            if ('region' in ramoops) != ('region_size' in ramoops):
++                problems.add(f'{where} [ramoops]', 'region and region_size go together')
++            elif areas and type(ramoops.get('region')) is int and type(ramoops.get('region_size')) is int:
++                for zone in ('console', 'pmsg'):
++                    if not (ramoops['region'] <= ramoops[zone] and
++                            ramoops[zone] + ramoops[zone + '_size'] <= ramoops['region'] + ramoops['region_size']):
++                        problems.add(f'{where} [ramoops]', f'{zone} lies outside region + region_size')
+             for i, (first, a, a_size) in enumerate(areas):
+                 for second, b, b_size in areas[i + 1:]:
+                     if overlap(a, a_size, b, b_size):
+diff --git a/tools/boot-uefi.sh b/tools/boot-uefi.sh
+new file mode 100755
+index 0000000..724ab36
+--- /dev/null
++++ b/tools/boot-uefi.sh
+@@ -0,0 +1,17 @@
++#!/bin/bash
++# Reboot the tablet into the UEFI firmware once (a boot image made with chainboot.py --uefi): mtkloader starts
++# Android unless it finds "HAKIOS:BOOT-UEFI:<16 hex digits>" in the live bytes of ramoops' pmsg zone, which keeps
++# it across the reboot. The digits are a fresh random nonce each time: the loader wipes the request and records the
++# nonce outside pstore (loader/pmsgreq.h), so a request that LK brings back from an old pstore snapshot carries a
++# nonce already taken and starts Android. A request without a nonce starts Android too.
++#
++# Limits: the record lives in DRAM. A warm reset (a reboot, a long press that LK treats as one) keeps it; a cold
++# reset that loses DRAM loses it, and then only the wipe (cleaned to memory before the jump) stands between a
++# restored snapshot and a second UEFI start.
++#
++#   HAKIOS_SERIAL=... tools/boot-uefi.sh          (on the phone itself, as root: the two lines in the quotes)
++set -e
++S="${HAKIOS_SERIAL:?set HAKIOS_SERIAL to your phone adb serial}"
++# the nonce is made on the phone, from its /dev/urandom: 8 bytes, 16 hex digits
++adb -s "$S" shell 'su -c "n=\$(od -An -tx1 -N8 /dev/urandom | tr -d \" \\n\"); [ \${#n} = 16 ] || exit 1; printf HAKIOS:BOOT-UEFI:\$n > /dev/pmsg0; echo nonce \$n"'
++adb -s "$S" reboot
+-- 
+2.43.0
+

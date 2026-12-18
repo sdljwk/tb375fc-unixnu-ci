@@ -1,0 +1,185 @@
+From 6513d877b24334628275df3e4065e9b5dafe0dda Mon Sep 17 00:00:00 2001
+From: HakiOS MT6897 port <mt6897-port@localhost>
+Date: Sat, 28 Nov 2026 01:02:10 +0900
+Subject: [PATCH 01/11] mt6897: SoC file, new SoC blocks, loader builds without
+ eMMC or debug window
+
+soc/mt6897.toml from the stock MT6897 DTB (Lenovo TB375FC). boards.py learns
+gic_redist_size and the blocks of newer chips (second display pipe, DSI, UFS,
+GPUEB, SPMI, display IOMMU). The loader builds for a chip with no MSDC0 (UFS):
+eMMC reads fail cleanly and the root defaults to the payload RAM disk; the
+cpu_dbgapb PC sampler only where debug_core0 is given.
+---
+ loader/msdc.h      | 16 ++++++++++++++
+ loader/mtkloader.c | 11 ++++++++--
+ soc/mt6897.toml    | 54 ++++++++++++++++++++++++++++++++++++++++++++++
+ tools/boards.py    |  8 +++++--
+ 4 files changed, 85 insertions(+), 4 deletions(-)
+ create mode 100644 soc/mt6897.toml
+
+diff --git a/loader/msdc.h b/loader/msdc.h
+index 1192bba..49c5b34 100644
+--- a/loader/msdc.h
++++ b/loader/msdc.h
+@@ -14,8 +14,20 @@
+ 
+ #include <stdint.h>
+ 
++/* A chip whose phones boot from UFS (MT6897) has no MSDC0: then there is no eMMC to read, every
++ * read below fails with "no eMMC", and the payload and the root have to come from the boot image. */
++#ifdef HAKIOS_SOC_MSDC0
++#define HAKIOS_HAS_MSDC0 1
+ #define MSDC0_BASE       HAKIOS_SOC_MSDC0
++#else
++#define HAKIOS_HAS_MSDC0 0
++#define MSDC0_BASE       0
++#endif
++#ifdef HAKIOS_SOC_MSDC1
+ #define MSDC1_BASE       HAKIOS_SOC_MSDC1        /* the SD card slot; LK leaves it alone */
++#else
++#define MSDC1_BASE       0
++#endif
+ 
+ /* Which controller the calls below talk to; MSDC0 (the eMMC) unless set otherwise. */
+ static uint64_t msdc_base = MSDC0_BASE;
+@@ -140,6 +152,10 @@ static int msdc_read(uint64_t lba, uint32_t blocks, void *dst)
+ 	if (blocks == 0) {
+ 		return 1;
+ 	}
++	if (msdc_base == 0) {
++		msdc_fail("no eMMC (MSDC) on this chip", 0);
++		return 0;
++	}
+ 	if (!msdc_wait_idle()) {
+ 		return 0;
+ 	}
+diff --git a/loader/mtkloader.c b/loader/mtkloader.c
+index 2ef85ec..836e58b 100644
+--- a/loader/mtkloader.c
++++ b/loader/mtkloader.c
+@@ -130,7 +130,11 @@ static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_
+  * wired from the start, and three and a half minutes of every boot (run 320).
+  */
+ #ifndef XNU_ROOT_EMMC
++#ifdef HAKIOS_SOC_MSDC0
+ #define XNU_ROOT_EMMC       1
++#else
++#define XNU_ROOT_EMMC       0      /* no eMMC (UFS chip): the root is the RAM disk of the payload */
++#endif
+ #endif
+ #if XNU_ROOT_EMMC
+ #define XNU_ROOT_ARG        "rd=md0 emmc_root=1"     /* (rd=md0 for libignition's "ramdisk" boot) */
+@@ -1883,7 +1887,9 @@ void watcher_main(void)
+ 		dbg_puts(" loader_log_len ");
+ 		dbg_dec(rd32(kva_to_pa(xsyms.log_len)));
+ 	}
+-	/* Where the first core is: find its PMU in the cpu_dbgapb window, sample PMPCSR. */
++	/* Where the first core is: find its PMU in the cpu_dbgapb window, sample PMPCSR
++	 * (only where the SoC file says where that window is: debug_core0 is optional). */
++#ifdef HAKIOS_SOC_DEBUG_CORE0
+ 	{
+ 		const uint64_t win = HAKIOS_SOC_DEBUG_CORE0; /* cpu_dbgapb, core 0 */
+ 		uint64_t fb_saved = fbc.base, pmu = 0;
+@@ -1922,6 +1928,7 @@ void watcher_main(void)
+ 		}
+ 		fbc.base = fb_saved;
+ 	}
++#endif
+ 	/*
+ 	 * Is the virtual timer's PPI 27 even reaching the first core? GICR frame 0 is its
+ 	 * redistributor (SGI/PPI page at +0x10000); pending but not active means the GIC latched
+@@ -2370,7 +2377,7 @@ static void __attribute__((noreturn)) run_xnu(void)
+ 		memcpy((void *)rd_pa, pi.ramdisk, pi.ramdisk_size);
+ 	}
+ 	/* and the big one off the flash, if it is there (with XNU_ROOT_EMMC the kernel reads it itself) */
+-	uint64_t sys_size = XNU_ROOT_EMMC ? 0 : load_system_image();
++	uint64_t sys_size = XNU_ROOT_EMMC || !HAKIOS_HAS_MSDC0 ? 0 : load_system_image();
+ 	uint64_t sys_pa = sys_size ? SYSTEM_PA : 0;
+ 	uint64_t sys_span = (sys_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+ 
+diff --git a/soc/mt6897.toml b/soc/mt6897.toml
+new file mode 100644
+index 0000000..2e5c9b2
+--- /dev/null
++++ b/soc/mt6897.toml
+@@ -0,0 +1,54 @@
++# MediaTek Dimensity 8300 (MT6897). What every board with this chip shares: where its blocks are.
++# Source: the Lenovo TB375FC prebuilt dtb.img (LosSantosPro/android_device_lenovo_TB375FC @ 5a808ef,
++# prebuilts/dtb/dtb.img), which is MediaTek's own mt6897.dts (mt6897-devs/android_kernel_device_modules_6.1
++# @ 12b6f0bb) compiled. Line numbers "dtb:N" are of third_party/mt6897/decoded/TB375FC_dtb.dts in the
++# HakiOS port project. Same values hold for other MT6897 boards (POCO X6 Pro / Redmi K70E "duchamp").
++#
++# Draft for the MT6897 port: checked with tools/boards.py, not yet run on hardware.
++name = "mt6897"
++description = "MediaTek Dimensity 8300 (MT6897)"
++
++[platform]
++io_base = 0x0c000000                # from the GIC / MCUSYS ...
++io_size = 0x14000000                # ... to 0x20000000: the highest node of the DT is 0x1f816000
++gic_dist = 0x0c400000               # /interrupt-controller (arm,gic-v3) reg 0 (0x40000)            dtb:439
++gic_redist = 0x0c440000             # ... reg 1, ONE region of 0x200000 for 8 cores, no stride given dtb:439
++                                    #     (GIC-600 0x20000 frames or GIC-700 0x40000: read GICR_TYPER on the device;
++                                    #     the loader's hard-coded redist size 0x100000 must become 0x200000)
++uart0 = 0x11001000                  # /soc/serial@11001000 (mediatek,mt6577-uart), SPI 250         dtb:4690
++                                    #     (0x11002000 is uart1 here; no console= on production firmware)
++cores = 8                           # cpu0-3 Cortex-A510 (MPIDR 0x000-0x300), cpu4-6 A715 (0x400-0x600),
++core_shift = 8                      # cpu7 A715 prime (0x700): Aff1 is the core, Aff2 = 0       dtb:138-200
++big_cores = [4, 5, 6, 7]            # the Cortex-A715s (7 is the 3.35 GHz prime core)
++psci = "smc"                        # /psci: arm,psci-1.0, method smc                              dtb:427-430
++gic_redist_size = 0x200000          # the redistributors' one region (8 cores)                     dtb:439
++
++[blocks]
++topckgen = 0x10000000               # /soc/topckgen@10000000                                       dtb:4890
++infracfg_ao = 0x10001000            # /soc/infracfg-ao@10001000                                    dtb:4894
++gpio = 0x10005000                   # /soc/gpio@10005000 (pinctrl mediatek,mt6897-pinctrl)          dtb:4951
++spm = 0x1c001000                    # /sleep@1c001000 (also mediatek,mt6897-scpsys): moved from 0x10006000  dtb:11336
++toprgu = 0x1c00a000                 # /soc/watchdog@1c00a000 (mt6897-wdt, mt6589-wdt): moved from 0x10007000 dtb:4736
++apmixed = 0x1000c000                # /soc/apmixed@1000c000                                         dtb:6486
++keypad = 0x1c00e000                 # /soc/kp@1c00e000: moved from 0x10010000                       dtb:7511
++spi2 = 0x11012000                   # /soc/spi2@11012000: the NT36532 touch (Lenovo dtbo)            dtb:7903
++msdc1 = 0x11240000                  # /soc/mmc@11240000: the SD slot. There is NO msdc0: storage is UFS  dtb:7522
++mfgcfg = 0x13fbf000                 # gpufreq "mfg_top_config" (the GPU's top config; power goes through GPUEB)
++mali = 0x13000000                   # /soc/mali@13000000, 0x480000: Mali-G615 MC6, Valhall CSF (not the G52 driver) dtb:8011
++mmsys = 0x14000000                  # /soc/dispsys-config@14000000                                   dtb:8360
++disp_mutex0 = 0x14001000            # /soc/disp-mutex0@14001000                                      dtb:8417
++smi_common = 0x1e801000             # /smi-disp-comm@1e801000                                       dtb:3631
++disp_ovl0 = 0x14402000              # /soc/disp-ovl0@14402000 (ovlsys0): moved from 0x1400b000. Has iommus:
++                                    #     its L0_ADDR may hold an IOVA                                dtb:8453
++conn = 0x18000000                   # /soc/wifi (connac3 "soc7_0", gen4m): not the MT6631 sequences
++
++disp1_ovl0 = 0x14602000             # /soc/disp1-ovl0@14602000: the second display pipe (dual DSI)   dtb:8498
++dsi0 = 0x1400d000                   # /soc/dsi@1400d000 (master)                                    dtb:8428
++dsi1 = 0x1420d000                   # /soc/dsi@1420d000 (dual-dsi slave, enabled by the dtbo)       dtb:8438
++ufshci = 0x112b0000                 # /soc/ufshci@112b0000 (mediatek,mt8183-ufshci): the storage    dtb:7978
++gpueb = 0x13c00000                  # /soc/gpueb@13c00000: GPU MCU (power, DVFS); mbox 0x13c62000    dtb:8317
++spmi_pmif = 0x1cc04000              # /soc/spmi@1cc04000: PMIC MT6363/MT6368/MT6685 (no pwrap)       dtb:5459
++disp_iommu = 0x1e802000             # display M4U (mediatek,mt6897-disp-iommu)
++
++# No [cpufreq]: CPU clocks are firmware-managed (mediatek-cpufreq-hw, MCUPM 0x0c070000);
++# the MT6768 ARMPLL poke must not be used here.
+diff --git a/tools/boards.py b/tools/boards.py
+index d66e40d..13d9dd2 100755
+--- a/tools/boards.py
++++ b/tools/boards.py
+@@ -64,12 +64,16 @@ SOC_SCHEMA = {
+     '': {'name': (S, True), 'description': (S, True)},
+     'platform': {'io_base': (A, True), 'io_size': (A, True), 'gic_dist': (A, True), 'gic_redist': (A, True),
+                  'uart0': (A, True), 'cores': (D, True), 'core_shift': (D, True), 'big_cores': (LIST, True),
+-                 'psci': (('smc', 'hvc'), True), 'debug_core0': (A, False)},
++                 'psci': (('smc', 'hvc'), True), 'debug_core0': (A, False),
++                 # the redistributors' window (one region, every core's frames): 0x100000 when not given
++                 'gic_redist_size': (A, False)},
+     'blocks': {key: (A, False) for key in (
+         'topckgen', 'infracfg_ao', 'gpio', 'spm', 'toprgu', 'apmixed', 'pwrap', 'keypad', 'scp_sram', 'scp_cfg',
+         'scp_clkctrl', 'ap_dma_btif_tx', 'i2c2', 'btif', 'i2c4', 'spi2', 'msdc0', 'msdc1', 'mipi_rx', 'mfgcfg',
+         'mali', 'mmsys', 'disp_mutex0', 'smi_common', 'disp_ovl0', 'conn', 'conn_mcu', 'conn_hif_on',
+-        'conn_top_misc_off', 'conn_wbg', 'conn_misc_on', 'camsys', 'smi_larb3', 'seninf', 'camsv0', 'camsv1')},
++        'conn_top_misc_off', 'conn_wbg', 'conn_misc_on', 'camsys', 'smi_larb3', 'seninf', 'camsv0', 'camsv1',
++        # newer chips (MT6897): a second display pipe for dual-DSI panels, UFS, the GPU's MCU, the SPMI PMIC
++        'disp1_ovl0', 'dsi0', 'dsi1', 'ufshci', 'gpueb', 'spmi_pmif', 'disp_iommu')},
+     'cpufreq': {'armpll_big_con1': (X, True), 'big_mhz': (D, True)},
+ }
+ BOARD_SCHEMA = {
+-- 
+2.43.0
+
