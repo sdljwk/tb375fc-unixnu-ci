@@ -57,10 +57,10 @@ STATIC CONST EFI_GUID  mExitBootServicesGuid = {
 // modes apart - band visible means the hang is past the hand-off (DarwinBoot
 // or XNU), band absent means the firmware itself stopped before jumping.
 //
-// 0xFD37E000 is the "Display Reserved" region in MemoryMapLib.c (ZUXOS 1.5.10.123
-// frame 1 = 0xFBED4000 + 0x014AA000, the frame the panel actually scans), 2944 x 1840 x 32 bpp.
+// 0xFC16F000 is the "Display Reserved" region in MemoryMapLib.c (active scanout
+// row 0 measured on hardware), 2944 x 1840 x 32 bpp.
 //
-#define TB375FC_FB_BASE        0xFD37E000ULL
+#define TB375FC_FB_BASE        0xFC16F000ULL
 #define TB375FC_FB_WIDTH       2944U
 #define TB375FC_BEACON_ROWS    64U
 #define TB375FC_BEACON_COLOR   0xFFFF00FFU      /* magenta, BGRA */

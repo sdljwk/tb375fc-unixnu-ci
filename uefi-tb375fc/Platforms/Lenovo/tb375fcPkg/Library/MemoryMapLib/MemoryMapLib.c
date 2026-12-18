@@ -133,13 +133,18 @@ gMemoryDescriptor[] = {
   {"SLBC Shared",        0xFBE94000, 0x00040000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-45-platform-debug_slbc_shared
 
   // Framebuffer (ZUXOS 1.5.10.123 live FDT mblock-14-framebuffer: 0xFBED4000 + 0x0412B000 = 0xFFFFF000).
-  // Panel scans Frame 1 = 0xFBED4000 + 0x014AA000 = 0xFD37E000.
-  {"Display Frame 0",    0xFBED4000, 0x014AA000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
-  {"Display Reserved",   0xFD37E000, 0x02C81000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+  // Verified on unit (v5 green bar landed at row 1608 = 0xFD37E000 - 0xFC16F000): active scanout row 0 is 0xFC16F000!
+  {"Display Pre",        0xFBED4000, 0x0029B000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN}, // 0xfbed4000-0xfc16efff
+  {"Display Reserved",   0xFC16F000, 0x03E90000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN}, // 0xfc16f000-0xffffefff
 
-  // High DRAM bank above 4 GiB: 4.93 GiB contiguous free RAM for DarwinBoot / XNU window.
+  // High DRAM bank above 4 GiB:
+  // /proc/iomem reports 0x12ffb0000-0x12fffffff reserved, so mark it Reserv.
+  // That leaves 0x100000000-0x12ffaffff (767 MiB < 1 GiB) and 0x130000000-0x23bbfffff (4.18 GiB clean),
+  // so DarwinBoot places the 1 GiB XNU window cleanly at 0x130004000, matching dts/tb375fc.dts memory@130000000.
   {"DDR Top Page",       0xFFFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-  {"DDR Bank 1",        0x100000000,0x13BC00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x100000000-0x23bbfffff
+  {"DDR Bank 1a",       0x100000000,0x02FFB0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x100000000-0x12ffaffff
+  {"DDR Bank 1 Res",    0x12FFB0000,0x000050000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x12ffb0000-0x12fffffff
+  {"DDR Bank 1b",       0x130000000,0x10BC00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x130000000-0x23bbfffff
   {"Secure Top",        0x23BC00000,0x04400000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // 0x23bc00000-0x23fffffff
 
   //
