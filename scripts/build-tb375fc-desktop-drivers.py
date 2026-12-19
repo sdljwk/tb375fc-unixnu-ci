@@ -167,8 +167,9 @@ def main():
     gop_out.mkdir(exist_ok=True)
     gop_incs = ["-I", str(gop_dir), "-I", str(ROOT / "drivers/GopFramebuffer"), "-I", osfmk_inc]
 
+    deferred_h = str(KIT / "stage4_deferred_metaclass.h")
     disp_o = gop_out / "NativeLegacyDisplay.o"
-    compile_one(build_mod, cxx_rec, gop_dir / "NativeLegacyDisplay.cpp", disp_o, gop_incs)
+    compile_one(build_mod, cxx_rec, gop_dir / "NativeLegacyDisplay.cpp", disp_o, gop_incs, ["-include", deferred_h])
     gop_slots = parse_bindings_vtable(gop_dir / "gop-24A446-bindings.S", "__ZTV25IOMobileFramebufferLegacy:")
     assert len(gop_slots) == 379, len(gop_slots)
     disp_pac = align_object_pac(
@@ -234,7 +235,7 @@ def main():
         ("Tb375fcButtonsHid.cpp", "__ZTV17Tb375fcButtonsHid"),
     ]:
         o = t_out / (Path(src_name).stem + ".o")
-        compile_one(build_mod, cxx_rec, t_dir / src_name, o, t_incs)
+        compile_one(build_mod, cxx_rec, t_dir / src_name, o, t_incs, ["-include", deferred_h])
         pac_o = align_object_pac(o, vt_sym, hid_slots)
         late_o = make_late(objcopy, pac_o, src_name)
         touch_objs.append(str(late_o))
