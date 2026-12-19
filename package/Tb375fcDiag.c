@@ -560,7 +560,8 @@ static void gpu_filter_char(char c)
     }
     static const char *const tags[] = {
         "Mali", "AGX", "NativeAdreno", "IOUC", "MACF", "iokit",
-        "Metal", "GPU", "gpu", "addon", "panic", "M3-STAT", "Corpse"
+        "Metal", "GPU", "gpu", "addon", "panic", "M3-STAT", "Corpse",
+        "Tb375fcTouch", "NativeLegacyDisplay", "watchdog-policy", "MT6897"
     };
     int match = 0;
     for (unsigned t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {

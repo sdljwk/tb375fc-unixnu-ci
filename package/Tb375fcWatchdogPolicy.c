@@ -17,14 +17,23 @@
 #include <string.h>
 
 static int
-tb_mkdir_p(proc_t p, user_addr_t scratch, const char *path)
+tb_mkdir_mode(proc_t p, user_addr_t scratch, const char *path, int mode)
 {
     int32_t res = 0;
     int err = copyout(path, scratch, strlen(path) + 1);
     if (err) return err;
-    struct mkdir_args mk = {.path = scratch, .mode = 0755};
+    struct mkdir_args mk = {.path = scratch, .mode = mode};
     err = mkdir(p, &mk, &res);
-    return (err == EEXIST) ? 0 : err;
+    if (err && err != EEXIST) return err;
+    struct chmod_args cm = {.path = scratch, .mode = mode};
+    (void)chmod(p, &cm, &res);
+    return 0;
+}
+
+static int
+tb_mkdir_p(proc_t p, user_addr_t scratch, const char *path)
+{
+    return tb_mkdir_mode(p, scratch, path, 0755);
 }
 
 static int
@@ -128,11 +137,19 @@ sheng_boot_watchdog_policy(void *process, uint64_t scratch_u64)
         "<key>com.apple.siriinferenced</key><true/>\n"
         "<key>com.apple.siriknowledged</key><true/>\n"
         "<key>com.apple.softwareupdateservicesd</key><true/>\n"
+        "<key>com.apple.DocumentManager.DockFolderViewService</key><true/>\n"
+        "<key>com.apple.filesystems.fskitd</key><true/>\n"
+        "<key>com.apple.peakpowermanagerd</key><true/>\n"
+        "<key>com.apple.prngseedd</key><true/>\n"
         "<key>com.apple.watchdogd</key><true/>\n"
         "</dict></plist>\n";
 
     (void)tb_mkdir_p(p, scratch, "/private/var/db");
     (void)tb_mkdir_p(p, scratch, "/private/var/db/com.apple.xpc.launchd");
+    (void)tb_mkdir_mode(p, scratch, "/private/var/mobile/Documents", 0755);
+    (void)tb_mkdir_mode(p, scratch, "/private/var/tmp", 01777);
+    (void)tb_mkdir_mode(p, scratch, "/private/var/tmp/NativeAdrenoMetal.cache", 0777);
+    (void)tb_mkdir_mode(p, scratch, "/private/var/tmp/NativeAdrenoMetal.cache/air-v3", 0777);
     int e1 = tb_write_root_file(p, scratch,
         "/private/var/db/com.apple.xpc.launchd/disabled.plist",
         kDisabledPlist, sizeof(kDisabledPlist) - 1, 0644, 1);
