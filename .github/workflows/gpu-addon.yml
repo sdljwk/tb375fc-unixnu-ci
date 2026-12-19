@@ -1,0 +1,115 @@
+name: TB375FC Pure NativeMetal-on-Mali-G615 Bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tb375fc-gpu-addon-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  FRAMEWORK_REVISION: 5dc00d201496a1e7a72d1f5db23f041eb94ace1c
+  MESA_REVISION: 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-gpu-addon:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Check out device CI repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Check out upstream TB375FC NativeMali sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: liimagination/UniXNU-tb375fc
+          ref: feat/ipados27-nativemali-120hz
+          path: upstream
+          persist-credentials: false
+
+      - name: Check out pinned UniXNU framework + AdrenoMetal bridge helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.FRAMEWORK_REVISION }}
+          path: framework
+          persist-credentials: false
+
+      - name: Initialize AdrenoMetal submodule for RustPacBoundary.c
+        working-directory: framework
+        run: git submodule update --init --depth 1 drivers/AdrenoMetal
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Install build tools (llvm, meson, ninja, mako, pyyaml, rust-src)
+        run: |
+          brew install llvm ninja
+          python3 -m pip install --quiet meson mako pyyaml packaging
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup component add rust-src
+          rustc --version
+          cargo --version
+          meson --version
+
+      - name: Fetch pinned Mesa 85fda3b36405
+        run: |
+          mkdir -p mesa-src
+          git -C mesa-src init -q
+          git -C mesa-src remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git -C mesa-src fetch --depth 1 origin "$MESA_REVISION"
+          git -C mesa-src checkout -q FETCH_HEAD
+
+      - name: Cache Mesa ios27 build and Rust target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            work/mesa-ios27-build
+            work/rust-target
+          key: tb375fc-nativemali-v1-${{ env.MESA_REVISION }}-${{ hashFiles('upstream/drivers/ipados27-nativemali/Cargo.lock', 'upstream/userspace/panvk-darwin/mesa-panvk-darwin.patch') }}
+          restore-keys: |
+            tb375fc-nativemali-v1-${{ env.MESA_REVISION }}-
+
+      - name: Build Pure NativeMetal-on-Mali-G615 NativeAdrenoMetal.bundle
+        run: |
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/llvm/bin:$PATH"
+          python3 device/ci/build-gpu-addon.py \
+            --upstream upstream \
+            --framework framework \
+            --mesa-src mesa-src \
+            --work work \
+            --out out-bundle
+
+      - name: Package NativeAdrenoMetal.bundle tarball
+        run: |
+          tar -czf native-mali-bundle.tar.gz -C out-bundle NativeAdrenoMetal.bundle trust.json
+          ls -lh native-mali-bundle.tar.gz
+          cat out-bundle/trust.json
+
+      - name: Upload NativeAdrenoMetal.bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-mali-bundle-${{ github.run_id }}
+          path: |
+            native-mali-bundle.tar.gz
+            out-bundle/trust.json
+          retention-days: 7

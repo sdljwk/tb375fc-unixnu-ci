@@ -33,6 +33,7 @@ extern "C" void tb375fc_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRa
 extern "C" const OSMetaClass *tb375fc_storage_parent(void);
 extern "C" void native_source_storage_start(void);
 extern "C" void tb375fc_aks_probe(void);
+extern "C" void tb375fc_mali_probe(void);
 extern "C" void native_legacy_display_late_probe(void);
 extern "C" void tb375fc_backlight_probe(void);
 extern "C" void tb375fc_touch_probe(void);
@@ -301,6 +302,7 @@ static void desktop_late_probe_thread(void *, wait_result_t)
         OSSafeReleaseNULL(surf);
     }
     native_legacy_display_late_probe();
+    tb375fc_mali_probe();
     tb375fc_backlight_probe();
     tb375fc_touch_probe();
     tb375fc_buttons_probe();

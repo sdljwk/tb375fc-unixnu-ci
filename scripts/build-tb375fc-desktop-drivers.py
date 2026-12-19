@@ -208,12 +208,41 @@ def main():
     wd_o = aks_out / "Tb375fcWatchdogPolicy.o"
     compile_one(build_mod, c_rec, KIT / "Tb375fcWatchdogPolicy.c", wd_o, ["-I", str(KIT)])
 
+    # =========================================================================
+    # 1b. Mali-G615 CSF GPU + AGXAccelerator (IOAcceleratorES) + VDEC (mali-m5)
+    # =========================================================================
+    mali_dir = KIT / "mali-m5"
+    mali_out = OUT / "mali"
+    mali_out.mkdir(exist_ok=True)
+    mali_incs = ["-I", str(mali_dir), "-I", osfmk_inc]
+
+    mali_drv_o = mali_out / "Tb375fcMaliDriver.o"
+    compile_one(build_mod, cxx_rec, mali_dir / "Tb375fcMaliDriver.cpp", mali_drv_o, mali_incs)
+    mali_drv_late = make_late(objcopy, mali_drv_o, "Tb375fcMaliDriver.cpp")
+
+    vdec_o = mali_out / "Tb375fcVdec.o"
+    compile_one(build_mod, cxx_rec, mali_dir / "Tb375fcVdec.cpp", vdec_o, mali_incs)
+
+    agx_o = mali_out / "Tb375fcAgxAccel.o"
+    compile_one(build_mod, cxx_rec, mali_dir / "Tb375fcAgxAccel.cpp", agx_o, mali_incs, ["-include", deferred_h])
+    agx_pac = align_object_pac(agx_o, "__ZTV14AGXAccelerator", gop_slots[:168])
+    agx_late = make_late(objcopy, agx_pac, "Tb375fcAgxAccel.cpp")
+
+    mali_glue_o = mali_out / "Tb375fcMaliProbeGlue.o"
+    compile_one(build_mod, cxx_rec, mali_dir / "Tb375fcMaliProbeGlue.cpp", mali_glue_o, mali_incs)
+
+    agx_bind_o = mali_out / "agx-24A446-bindings.o"
+    agx_abs_o = mali_out / "agx-24A446-abs.o"
+    assemble_one(clang_bin, iphoneos_sdk, mali_dir / "agx-24A446-bindings.S", agx_bind_o)
+    assemble_one(clang_bin, iphoneos_sdk, mali_dir / "agx-24A446-abs.S", agx_abs_o)
+
     gop_arc = OUT / "libTb375fcGop.a"
     gop_arc.unlink(missing_ok=True)
     subprocess.run([
         "xcrun", "ar", "rcs", str(gop_arc),
         str(disp_late), str(pres_late), str(glue_o), str(gop_bind_o), str(gop_abs_o),
         str(aks_late), str(aks_glue_o), str(wd_o),
+        str(mali_drv_late), str(vdec_o), str(agx_late), str(mali_glue_o), str(agx_bind_o), str(agx_abs_o),
     ], check=True)
     print("PASS:", gop_arc)
 
