@@ -158,8 +158,7 @@ public:
         if (unverified) {
             valid = online && volumeUUID[0] && !strcmp(uuid, volumeUUID);
             if (valid && digest) memset(digest, 0, 48);
-        }
-        if (valid && digest) {
+        } else if (valid && digest) {
             SHA384_CTX context;
             SHA384_Init(&context);
             SHA384_Update(&context, envelope, envelopeBytes);
@@ -313,8 +312,13 @@ extern "C" void native_source_storage_start(void)
     if (!storageParent || storageParent->getClassSize() != sizeof(IOBlockStorageDevice))
         panic("TB375FC storage: base size original=%u source=%lu",
             storageParent ? storageParent->getClassSize() : 0, sizeof(IOBlockStorageDevice));
-    if (!native_source_root_policies_load())
-        panic("TB375FC root: signed policy handoff rejected");
+    unsigned skipVerify = 0;
+    if (!PE_parse_boot_argn("tb_unverified", &skipVerify, sizeof(skipVerify)) || skipVerify != 1) {
+        if (!native_source_root_policies_load())
+            panic("TB375FC root: signed policy handoff rejected");
+    } else {
+        IOLog("Tb375fcUfs: skipping signed RootPolicies handoff (tb_unverified=1)\n");
+    }
     status = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
     if (status != kOSReturnSuccess) panic("TB375FC storage: APFS load failed %x", status);
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
