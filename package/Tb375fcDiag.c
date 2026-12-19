@@ -81,7 +81,7 @@ static uint64_t ticks(void)
 static uint64_t irq_save(void)
 {
     uint64_t daif;
-    __asm__ volatile("mrs %0, daif; msr daifset, #3" : "=r"(daif) :: "memory");
+    __asm__ volatile("mrs %0, daif\n\tmsr daifset, #3" : "=r"(daif) :: "memory");
     return daif;
 }
 

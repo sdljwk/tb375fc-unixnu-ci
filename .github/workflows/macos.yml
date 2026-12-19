@@ -112,6 +112,12 @@ jobs:
             find "$WORK/tree/build/xnu/fileset-reference" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
           fi
 
+      - name: Fix Darwin ARM64 inline-asm ';' comments in ArmCpu
+        working-directory: framework
+        run: |
+          git submodule update --init drivers/ArmCpu
+          python3 ../device/patches/framework/fix-armcpu-asm.py drivers/ArmCpu/ArmCpu.cpp
+
       - name: Build the arm64e kernel and read-only UFS adapter
         id: kernel
         working-directory: framework
