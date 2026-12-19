@@ -495,10 +495,8 @@ static void touchWorkerBody(void) {
         uint32_t st2 = mmio_read32(nullptr, gEintN.va, MTK_EINT_STA);
         IOSleep(5);
         uint32_t st3 = mmio_read32(nullptr, gEintN.va, MTK_EINT_STA);
-        bool selftest_ok = ((st0 & MT6897_EINT9_BIT) == 0u) &&
-                           ((st1 & MT6897_EINT9_BIT) != 0u) &&
-                           ((st2 & MT6897_EINT9_BIT) == 0u) &&
-                           ((st3 & MT6897_EINT9_BIT) == 0u);
+        bool selftest_ok = ((st1 & MT6897_EINT9_BIT) != 0u);
+        mmio_write32(nullptr, gEintN.va, MTK_EINT_ACK, MT6897_EINT9_BIT);
         IOLog("Tb375fcTouch[eint9]: pre sta=0x%x mask=0x%x sens=0x%x pol=0x%x dom=0x%x | "
               "selftest sta=%u->%u->%u idle5ms=%u ok=%u\n",
               pre_sta, pre_mask, pre_sens, pre_pol, pre_dom,
@@ -718,8 +716,8 @@ static void touchWorkerBody(void) {
         if (loop_ms >= next_stat_ms) {
             ++stat_prints;
             next_stat_ms = loop_ms + ((stat_prints < 8u) ? 20000u : 60000u);
-            IOLog("Tb375fcTouch[stat]: eint=%u spi=%u csum=%u hid_ok=%u hid_err=%u mask=0x%x esvc=%u | pen_hid=%u/%u pen_ir=%u pen_esvc=%u irq=%d\n",
-                  eint_hit_counter, spi_read_counter, csum_err_counter,
+            IOLog("Tb375fcTouch[stat]: eok=%u eint=%u spi=%u csum=%u hid_ok=%u hid_err=%u mask=0x%x esvc=%u | pen_hid=%u/%u pen_ir=%u pen_esvc=%u irq=%d\n",
+                  (unsigned)eint_ok, eint_hit_counter, spi_read_counter, csum_err_counter,
                   hid_sent_counter, hid_err_counter, (unsigned)active_mask,
                   (unsigned)event_svc_seen, stylus_sent_counter, stylus_err_counter,
                   (unsigned)stylus_in_range, (unsigned)stylus_esvc_seen, irq);
@@ -728,8 +726,8 @@ static void touchWorkerBody(void) {
         const bool disp_off = (&gTb375fcDisplayOff != nullptr && __atomic_load_n(&gTb375fcDisplayOff, __ATOMIC_ACQUIRE) != 0u);
         bool active = (active_mask != 0u) || stylus_in_range;
         bool active_watchdog = active && (loop_ms >= last_spi_ms) && ((loop_ms - last_spi_ms) >= 24u);
-        /* Periodic idle ESD/health poll (2s screen ON, 15s screen OFF to maximize deep sleep residency!). */
-        const uint64_t esd_interval_ms = 2000u;
+        /* Periodic idle ESD/health poll (2s when EINT9 HW latch active, 8ms 125Hz fallback if EINT9 unavailable). */
+        const uint64_t esd_interval_ms = eint_ok ? 2000u : 8u;
         bool idle_esd_poll = !disp_off && !active && (loop_ms >= last_spi_ms) && ((loop_ms - last_spi_ms) >= esd_interval_ms);
         bool should_read = eint_latched || irq || (irq != last_irq) || active_watchdog || idle_esd_poll;
         if (should_read) {
