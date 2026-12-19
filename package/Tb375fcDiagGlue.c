@@ -39,7 +39,7 @@ extern uintptr_t ml_io_map(uintptr_t pa, uintptr_t size);
 #define WDT_PA          0x1C00A000u
 #define WDT_RESTART     0x08u
 #define WDT_RESTART_KEY 0x1971u
-#define WDT_PET_SECONDS 240u
+#define WDT_PET_SECONDS 3600u
 static uintptr_t wdt;
 
 void tb375fc_glue_init(void);

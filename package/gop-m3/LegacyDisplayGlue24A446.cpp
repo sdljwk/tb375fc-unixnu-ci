@@ -157,10 +157,13 @@ extern "C" void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t 
     }
 }
 
+extern "C" void tb375fc_diag_fb_yield(void);
+
 extern "C" bool native_legacy_prepare_scanout(void) {
     static bool console_disabled = false;
     if (!console_disabled) {
         console_disabled = true;
+        tb375fc_diag_fb_yield();
         PE_initialize_console(nullptr, kPEDisableScreen);
     }
     return true;
@@ -195,8 +198,6 @@ extern "C" void native_legacy_vsync_observed(unsigned ev, unsigned hz) {
             IOLog("M3-DISP-VSYNC: ev=%u hz=%u\n", ev, hz);
     }
 }
-
-extern "C" void tb375fc_diag_fb_yield(void);
 
 extern "C" void native_legacy_display_probe(void) {
     if (gLegacyStarted) return;
@@ -297,7 +298,6 @@ extern "C" void native_legacy_display_probe(void) {
     if (want_reg) {
         disp->registerService();
     }
-    tb375fc_diag_fb_yield();
     IOLog("TB375FC GopFramebuffer: NativeLegacyDisplay active (%lux%lu @ %#lx)\n",
           (unsigned long)video.v_width, (unsigned long)video.v_height, (unsigned long)video.v_baseAddr);
     native_legacy_display_checkpoint();

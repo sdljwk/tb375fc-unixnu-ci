@@ -362,6 +362,11 @@ static int dme(unsigned op, unsigned attr, uint32_t value, uint32_t *out)
     return result;
 }
 
+static int is_mrdump_log_range(uint8_t lun, uint32_t lba, uint32_t count)
+{
+    return lun == LUN && count == 1u && lba >= (31170552u + 63492u) && lba < (31170552u + 64512u);
+}
+
 static int submit_utrd(uint32_t dd, uint32_t prdt_entries, uint64_t timeout_ticks)
 {
     if (dd == 1u) {
@@ -370,7 +375,7 @@ static int submit_utrd(uint32_t dd, uint32_t prdt_entries, uint64_t timeout_tick
         uint8_t cdb_lun = command[2];
         uint32_t cdb_lba = get32(command + 18);
         uint32_t cdb_cnt = ((uint32_t)command[23] << 8) | (uint32_t)command[24];
-        if (cdb_op != 0x2Au || !write_range_allowed(cdb_lun, cdb_lba, cdb_cnt)) {
+        if (cdb_op != 0x2Au || (!write_range_allowed(cdb_lun, cdb_lba, cdb_cnt) && !is_mrdump_log_range(cdb_lun, cdb_lba, cdb_cnt))) {
             return -(int)TB375FC_UFS_POLICY;
         }
     }

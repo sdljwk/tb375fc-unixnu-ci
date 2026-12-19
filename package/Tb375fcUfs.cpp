@@ -10,6 +10,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <libkern/OSKextLib.h>
+#include <kern/thread.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include "Tb375fcUfsTransport.h"
@@ -284,6 +285,26 @@ extern "C" int native_ufs_block_authenticates(IOService *provider, const char *u
     return block->authenticatesVolume(uuid, digest) ? 1 : 0;
 }
 
+static void desktop_late_probe_thread(void *, wait_result_t)
+{
+    if (OSDictionary *bsd_match = IOService::resourceMatching("IOBSD")) {
+        IOService *bsd = IOService::waitForMatchingService(bsd_match, 60000000000ULL);
+        bsd_match->release();
+        IOLog("Tb375fcDesktop: IOBSD ready=%d\n", bsd != nullptr);
+        OSSafeReleaseNULL(bsd);
+    }
+    if (OSDictionary *surf_match = IOService::serviceMatching("IOSurfaceRoot")) {
+        IOService *surf = IOService::waitForMatchingService(surf_match, 60000000000ULL);
+        surf_match->release();
+        IOLog("Tb375fcDesktop: IOSurfaceRoot ready=%d\n", surf != nullptr);
+        OSSafeReleaseNULL(surf);
+    }
+    native_legacy_display_late_probe();
+    tb375fc_backlight_probe();
+    tb375fc_touch_probe();
+    tb375fc_buttons_probe();
+}
+
 extern "C" void native_source_storage_start(void)
 {
     static bool attempted;
@@ -355,8 +376,13 @@ extern "C" void native_source_storage_start(void)
         IOLog("Tb375fcUfs: %s window published through original IOStorageFamily\n", w.role);
     }
     start_data_disk(provider);
-    native_legacy_display_late_probe();
-    tb375fc_backlight_probe();
-    tb375fc_touch_probe();
-    tb375fc_buttons_probe();
+    /* Start display, backlight, touch, and buttons asynchronously AFTER IOKitBSDInit()
+     * publishes IOBSD & IOSurfaceRoot. Calling native_legacy_display_late_probe()
+     * synchronously inside native_source_storage_start() blocks bsd_init() before
+     * IOSurfaceRoot exists, deadlocking IOMobileFramebufferLegacy::start()! */
+    thread_t probe_th = THREAD_NULL;
+    if (kernel_thread_start(desktop_late_probe_thread, nullptr, &probe_th) == KERN_SUCCESS) {
+        thread_deallocate(probe_th);
+        IOLog("Tb375fcDesktop: spawned async post-IOBSD driver probe thread\n");
+    }
 }
