@@ -12,7 +12,7 @@
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
-#include "Tb375fcDiag.h"
+#include "Tb375fcUfsTransport.h"
 #include "verified_root.h"
 #include "VerifiedBlockPolicy.h"
 #include <libkern/crypto/sha2.h>
@@ -31,6 +31,10 @@ extern "C" void tb375fc_storage_disk_init(void) __asm__("__GLOBAL__sub_I_Tb375fc
 extern "C" void tb375fc_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
 extern "C" const OSMetaClass *tb375fc_storage_parent(void);
 extern "C" void native_source_storage_start(void);
+extern "C" void native_legacy_display_late_probe(void) __attribute__((weak));
+extern "C" void tb375fc_backlight_probe(void) __attribute__((weak));
+extern "C" void tb375fc_touch_probe(void) __attribute__((weak));
+extern "C" void tb375fc_buttons_probe(void) __attribute__((weak));
 
 static const OSMetaClass *storageParent;
 
@@ -113,8 +117,8 @@ class Tb375fcUfs : public IOBlockStorageDevice {
         int error;
         for (unsigned retry = 0;; retry++) {
             error = tb375fc_ufs_read_block(lba, page);
-            if (error != -(int)TB375FC_DIAG_BUSY || retry >= 1000) break;
-            IOSleep(1);  // recorder owns the same transfer list; never take it over
+            if (error != -(int)TB375FC_UFS_BUSY || retry >= 1000) break;
+            IOSleep(1);
         }
         if (!error && !unverified) {
             int status = vr_verify_block(&verified, lba - first, page, sizeof(page), &vr_xnu_crypto);
@@ -288,6 +292,12 @@ extern "C" void native_source_storage_start(void)
     if (!PE_parse_boot_argn("tbroot", &enabled, sizeof(enabled)) || enabled != 1 || attempted) return;
     attempted = true;
     skip_ignition_if_requested();
+    {
+        struct tb375fc_ufs_diag ufs_diag = {};
+        int urc = tb375fc_ufs_init(&ufs_diag);
+        IOLog("Tb375fcUfs: tb375fc_ufs_init rc=%d hce=%u->%u hcs=0x%x->0x%x stage=%u\n",
+            urc, ufs_diag.hce_before, ufs_diag.hce_after, ufs_diag.hcs_before, ufs_diag.hcs_after_link, ufs_diag.stage_used);
+    }
     unsigned keepPwm = 0;
     if (!PE_parse_boot_argn("tbufs_pwm", &keepPwm, sizeof(keepPwm)) || !keepPwm) {
         int32_t link[6] = {};
@@ -341,4 +351,8 @@ extern "C" void native_source_storage_start(void)
         IOLog("Tb375fcUfs: %s window published through original IOStorageFamily\n", w.role);
     }
     start_data_disk(provider);
+    if (native_legacy_display_late_probe) native_legacy_display_late_probe();
+    if (tb375fc_backlight_probe) tb375fc_backlight_probe();
+    if (tb375fc_touch_probe) tb375fc_touch_probe();
+    if (tb375fc_buttons_probe) tb375fc_buttons_probe();
 }

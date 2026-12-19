@@ -329,7 +329,7 @@ static int power_mode_hs(uint32_t lanes_tx, uint32_t lanes_rx, uint32_t gear)
 
 /* Switch LK's PWM-G1 single-lane link (~9 ms per 4 KiB read) to the fastest common HS gear.
  * out[0..5] = result, pwrmode, txgear, rxgear, active tx lanes, active rx lanes (after). */
-int tb375fc_ufs_link_hs(int32_t out[6])
+int tb375fc_diag_ufs_link_hs(int32_t out[6])
 {
     static const unsigned attrs[] = { 0x1571, 0x1568, 0x1583, 0x1560, 0x1580, 0x156a, 0x1561, 0x1581, 0x1587 };
     uint32_t v[9] = {0}, peer = 0;
@@ -355,7 +355,7 @@ int tb375fc_ufs_link_hs(int32_t out[6])
     return r < 0 ? r : 0;
 }
 
-int tb375fc_ufs_read_block(uint32_t lba, void *out)
+int tb375fc_diag_ufs_read_block(uint32_t lba, void *out)
 {
     if (!out) return -(int)TB375FC_DIAG_POLICY;
     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return -(int)tb375fc_diag_last_error();

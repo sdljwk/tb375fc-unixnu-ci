@@ -27,6 +27,7 @@ archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "com
             # (build-tb375fc-storage.py compiles NativeRamBlock.cpp with late class registration).
             "component:RamBlock",
             "build-tb375fc-stubs.py", "build-tb375fc-storage.py",
+            "build-tb375fc-desktop-drivers.py",
             "build-fileset-release-reference.py --tree . --lto"]
 config_fragments = ["arch:configs/common.config", "soc:configs/mt6897.config", "os:configs/ipados.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]

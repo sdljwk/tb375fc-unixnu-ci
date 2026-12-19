@@ -57,11 +57,12 @@ includes = ['-I', str(OUT / 'headers/include'), '-I', str(kit),
 objcopy = shutil.which('llvm-objcopy') or '/opt/homebrew/opt/llvm/bin/llvm-objcopy'
 objects = []
 ram = ROOT / 'drivers/RamBlock/NativeRamBlock.cpp'
-for path in [base, kit / 'Tb375fcUfs.cpp', ram, kit / 'SourceRootPolicies.cpp',
+for path in [base, kit / 'Tb375fcUfsTransport.c', kit / 'Tb375fcPersistStore.cpp',
+             kit / 'Tb375fcUfs.cpp', ram, kit / 'SourceRootPolicies.cpp',
              kit / 'SourceRootBinding.cpp', verified_root / 'src/verified_root.c',
              verified_root / 'adapters/xnu_crypto.c', anchor_source]:
     obj = OUT / (path.stem + '.o')
-    flags = ['-Wno-error'] if path == base else []
+    flags = ['-Wno-error'] if path in (base, kit / 'Tb375fcUfsTransport.c', kit / 'Tb375fcPersistStore.cpp') else []
     compile_record = c_record if path.suffix == '.c' else record
     command = build.compile_command(compile_record, path, obj, includes, flags)
     (OUT / (path.stem + '.command.json')).write_text(json.dumps(command, indent=2))
