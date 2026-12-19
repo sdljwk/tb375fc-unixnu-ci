@@ -194,9 +194,27 @@ def main():
     assemble_one(clang_bin, iphoneos_sdk, gop_dir / "gop-24A446-bindings.S", gop_bind_o)
     assemble_one(clang_bin, iphoneos_sdk, gop_dir / "gop-24A446-abs.S", gop_abs_o)
 
+    # AppleKeyStoreState (late-init IOService + IOUserClient) & pre-launchd disabled.plist policy
+    aks_dir = KIT / "aks-m2"
+    aks_out = OUT / "aks"
+    aks_out.mkdir(exist_ok=True)
+    aks_incs = ["-I", str(aks_dir), "-I", osfmk_inc]
+    aks_o = aks_out / "NativeKeyStoreEvents.o"
+    compile_one(build_mod, cxx_rec, aks_dir / "NativeKeyStoreEvents.cpp", aks_o, aks_incs)
+    aks_late = make_late(objcopy, aks_o, "NativeKeyStoreEvents.cpp")
+    aks_glue_o = aks_out / "Tb375fcAksGlue.o"
+    compile_one(build_mod, cxx_rec, aks_dir / "Tb375fcAksGlue.cpp", aks_glue_o, aks_incs)
+
+    wd_o = aks_out / "Tb375fcWatchdogPolicy.o"
+    compile_one(build_mod, c_rec, KIT / "Tb375fcWatchdogPolicy.c", wd_o, ["-I", str(KIT)])
+
     gop_arc = OUT / "libTb375fcGop.a"
     gop_arc.unlink(missing_ok=True)
-    subprocess.run(["xcrun", "ar", "rcs", str(gop_arc), str(disp_late), str(pres_late), str(glue_o), str(gop_bind_o), str(gop_abs_o)], check=True)
+    subprocess.run([
+        "xcrun", "ar", "rcs", str(gop_arc),
+        str(disp_late), str(pres_late), str(glue_o), str(gop_bind_o), str(gop_abs_o),
+        str(aks_late), str(aks_glue_o), str(wd_o),
+    ], check=True)
     print("PASS:", gop_arc)
 
     # =========================================================================

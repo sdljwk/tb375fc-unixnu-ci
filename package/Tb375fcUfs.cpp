@@ -32,6 +32,7 @@ extern "C" void tb375fc_storage_disk_init(void) __asm__("__GLOBAL__sub_I_Tb375fc
 extern "C" void tb375fc_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
 extern "C" const OSMetaClass *tb375fc_storage_parent(void);
 extern "C" void native_source_storage_start(void);
+extern "C" void tb375fc_aks_probe(void);
 extern "C" void native_legacy_display_late_probe(void);
 extern "C" void tb375fc_backlight_probe(void);
 extern "C" void tb375fc_touch_probe(void);
@@ -287,6 +288,17 @@ extern "C" int native_ufs_block_authenticates(IOService *provider, const char *u
 
 static void desktop_late_probe_thread(void *, wait_result_t)
 {
+    unsigned smp = 0;
+    if (PE_parse_boot_argn("sheng-smp", &smp, sizeof(smp)) && smp != 0) {
+        /* Clear SIGPdisabled on secondary cores 1..7 by sending one Group-1 SGI 0 to each core
+         * after processor_up() completes (MT6897 affinities 0x100..0x700 -> Aff1=c, TargetList=1). */
+        IOSleep(1000);
+        for (uint64_t c = 1; c < 8; ++c) {
+            uint64_t sgi = (c << 16) | 1ULL;
+            __asm__ volatile("dsb ishst\n msr icc_sgi1r_el1, %0\n isb" :: "r"(sgi) : "memory");
+        }
+        IOLog("Tb375fcDesktop: sent post-boot wake SGI 0 to cores 1..7 (SIGPdisabled clear)\n");
+    }
     if (OSDictionary *bsd_match = IOService::resourceMatching("IOBSD")) {
         IOService *bsd = IOService::waitForMatchingService(bsd_match, 60000000000ULL);
         bsd_match->release();
@@ -376,6 +388,7 @@ extern "C" void native_source_storage_start(void)
         IOLog("Tb375fcUfs: %s window published through original IOStorageFamily\n", w.role);
     }
     start_data_disk(provider);
+    tb375fc_aks_probe();
     /* Start display, backlight, touch, and buttons asynchronously AFTER IOKitBSDInit()
      * publishes IOBSD & IOSurfaceRoot. Calling native_legacy_display_late_probe()
      * synchronously inside native_source_storage_start() blocks bsd_init() before

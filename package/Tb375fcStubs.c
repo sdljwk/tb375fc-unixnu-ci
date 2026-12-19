@@ -14,14 +14,6 @@
 volatile uint32_t boot_log_rounds;
 HIDDEN_WEAK volatile uint32_t native_ufs_dpu_state = 0;
 
-int sheng_boot_watchdog_policy(void *process, uint64_t scratch);
-
-int sheng_boot_watchdog_policy(void *process, uint64_t scratch)
-{
-    (void)process; (void)scratch;
-    return 0;
-}
-
 HIDDEN_WEAK bool native_adreno_fences(uint32_t *submitted, uint32_t *retired)
 {
     (void)submitted; (void)retired;

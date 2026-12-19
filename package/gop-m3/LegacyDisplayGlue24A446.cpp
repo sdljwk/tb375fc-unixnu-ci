@@ -12,6 +12,7 @@ extern kmod_info_t g_kernel_kmod_info;
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOLib.h>
+#include <kern/thread.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSSymbol.h>
@@ -199,6 +200,26 @@ extern "C" void native_legacy_vsync_observed(unsigned ev, unsigned hz) {
     }
 }
 
+extern "C" volatile uint32_t tb375fc_aks_opens;
+extern "C" volatile uint32_t tb375fc_aks_calls;
+extern "C" volatile uint32_t tb375fc_aks_refused;
+
+static void m3_disp_stat_thread(void *, wait_result_t) {
+    for (;;) {
+        IOSleep(30000);
+        IOLog("M3-STAT: clients=%llu val=%llu/%llu xfers=%llu retires=%llu vsync=%llu aks=%u/%u/%u\n",
+              (unsigned long long)__atomic_load_n(&native_legacy_clients, __ATOMIC_RELAXED),
+              (unsigned long long)__atomic_load_n(&native_legacy_val_ok, __ATOMIC_RELAXED),
+              (unsigned long long)__atomic_load_n(&native_legacy_val_rej, __ATOMIC_RELAXED),
+              (unsigned long long)__atomic_load_n(&native_legacy_transfers_ok, __ATOMIC_RELAXED),
+              (unsigned long long)__atomic_load_n(&native_legacy_retirements, __ATOMIC_RELAXED),
+              (unsigned long long)__atomic_load_n(&native_legacy_vsyncs, __ATOMIC_RELAXED),
+              __atomic_load_n(&tb375fc_aks_opens, __ATOMIC_RELAXED),
+              __atomic_load_n(&tb375fc_aks_calls, __ATOMIC_RELAXED),
+              __atomic_load_n(&tb375fc_aks_refused, __ATOMIC_RELAXED));
+    }
+}
+
 extern "C" void native_legacy_display_probe(void) {
     if (gLegacyStarted) return;
     unsigned reg = 0, gop = 0, phase = 0;
@@ -300,6 +321,12 @@ extern "C" void native_legacy_display_probe(void) {
     }
     IOLog("TB375FC GopFramebuffer: NativeLegacyDisplay active (%lux%lu @ %#lx)\n",
           (unsigned long)video.v_width, (unsigned long)video.v_height, (unsigned long)video.v_baseAddr);
+    {
+        thread_t stat_th = THREAD_NULL;
+        if (kernel_thread_start(m3_disp_stat_thread, nullptr, &stat_th) == KERN_SUCCESS) {
+            thread_deallocate(stat_th);
+        }
+    }
     native_legacy_display_checkpoint();
 }
 
