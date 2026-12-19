@@ -966,6 +966,56 @@ int tb375fc_ufs_write_blocks(uint32_t lba, uint32_t count, const void *in, int f
     return result;
 }
 
+/* Dedicated 1-block write path strictly bounded to mrdump (sdc81) TBKL log slots
+ * [31,170,552 + 63,492 .. 31,170,552 + 64,512). Never touches userdata or sdc83. */
+int tb375fc_ufs_write_mrdump_block(uint32_t lba, const void *in)
+{
+    if (!in || lba < (31170552u + 63492u) || lba >= (31170552u + 64512u)) return -(int)TB375FC_UFS_POLICY;
+    if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return -(int)error_code;
+    if (!try_lock(&io_lock)) return -(int)TB375FC_UFS_BUSY;
+    const uint8_t *p = (const uint8_t *)in;
+    for (uint32_t i = 0; i < BLOCK; i++) bounce[i] = p[i];
+    bounce_xfer_bytes = BLOCK;
+    uint64_t deadline = ticks() + frequency;
+    int result = -(int)TB375FC_UFS_RESPONSE;
+    for (unsigned attempt = 0; attempt < 2u; attempt++) {
+        if (ticks() >= deadline) { result = -(int)TB375FC_UFS_TIMEOUT; break; }
+        zero(list, sizeof(list));
+        zero(command, sizeof(command));
+        command[0] = 0x01u;
+        command[1] = 0x20u;
+        command[2] = LUN;
+        command[3] = 0x07u;
+        put32(command + 12, BLOCK);
+        command[16] = 0x2Au;
+        command[17] = 0x08u; /* FUA */
+        put32(command + 18, lba);
+        command[23] = 0u;
+        command[24] = 1u;
+        uint32_t *prdt = (uint32_t *)(command + PRDT);
+        prdt[0] = (uint32_t)bounce_pa;
+        prdt[1] = (uint32_t)(bounce_pa >> 32);
+        prdt[3] = BLOCK - 1u;
+        uint64_t now = ticks();
+        uint64_t rem = (deadline > now) ? (deadline - now) : 1ULL;
+        int rc = submit_utrd(1u, 1u, rem);
+        if (rc < 0) { result = -(int)TB375FC_UFS_STATE; break; }
+        const uint8_t *q = command + RESP;
+        if (rc == 0 && (q[0] & 0x3fu) == 0x21u && q[2] == LUN && q[3] == 0x07u &&
+            q[6] == 0u && q[7] == 0u && (q[1] & 0x60u) == 0u && get32(q + 12) == 0u) {
+            result = 0;
+            break;
+        }
+        if (rc == 0 && (q[7] == 0x02u || q[7] == 0x08u)) {
+            delay_us(2000u);
+            continue;
+        }
+        break;
+    }
+    unlock(&io_lock);
+    return result;
+}
+
 int tb375fc_ufs_sync_cache(void)
 {
     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return -(int)error_code;

@@ -98,6 +98,7 @@ int tb375fc_ufs_read_lun_block(uint8_t lun, uint32_t lba, void *out);
  * Writes remain 100% disabled until explicitly unlocked once for a verified LUN2 range. */
 int tb375fc_ufs_set_write_window(uint8_t lun, uint32_t first_lba, uint32_t blocks);
 int tb375fc_ufs_write_blocks(uint32_t lba, uint32_t count, const void *in, int fua);
+int tb375fc_ufs_write_mrdump_block(uint32_t lba, const void *in);
 int tb375fc_ufs_sync_cache(void);
 
 #ifdef __cplusplus

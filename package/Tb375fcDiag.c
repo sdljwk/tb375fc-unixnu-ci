@@ -20,6 +20,8 @@
  */
 extern uintptr_t ml_io_map(uintptr_t pa, uintptr_t size);
 extern uint64_t kvtophys(uintptr_t va);
+extern int tb375fc_ufs_write_mrdump_block(uint32_t lba, const void *in);
+void tb375fc_diag_fb_yield(void);
 
 #define UFS_PA      0x112b0000u
 #define MRD_LBA     31170552u
@@ -96,6 +98,115 @@ static int try_lock(uint32_t *lock)
 static void unlock(uint32_t *lock)
 {
     __atomic_store_n(lock, 0u, __ATOMIC_RELEASE);
+}
+
+/* Direct live framebuffer console at verified ZUXOS 1.5.10.123 scanout base 0xFC16F000.
+ * Maps top 12 MiB (rows 0..1068 of 2944x1840x32), draws 3x scaled 5x7 ASCII glyphs
+ * (18x27 px -> 160 cols x 36 rows) below the green handoff bar, and yields automatically
+ * when NativeLegacyDisplay activates. */
+#define FB_PA         0xFC16F000u
+#define FB_MAP_BYTES  0x00C00000u
+#define FB_STRIDE_PX  2944u
+#define FB_TOP_Y      40u
+#define FB_SCALE      3u
+#define FB_CELL_W     (6u * FB_SCALE)
+#define FB_CELL_H     (9u * FB_SCALE)
+#define FB_COLS       160u
+#define FB_ROWS       36u
+#define FB_BG         0xFF0A1424u
+#define FB_FG         0xFFFFFFFFu
+#define FB_CURSOR_BAR 0xFF20AA55u
+
+static uintptr_t fb_va;
+static uint32_t fb_lock, fb_yielded, fb_col, fb_row;
+
+/* Compact 5x7 ASCII font (0x20..0x7E), 5 columns per glyph, bit0=top..bit6=bottom. */
+static const uint8_t font5x7[96][5] = {
+    {0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5F,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},{0x14,0x7F,0x14,0x7F,0x14},
+    {0x24,0x2A,0x7F,0x2A,0x12},{0x23,0x13,0x08,0x64,0x62},{0x36,0x49,0x55,0x22,0x50},{0x00,0x05,0x03,0x00,0x00},
+    {0x00,0x1C,0x22,0x41,0x00},{0x00,0x41,0x22,0x1C,0x00},{0x14,0x08,0x3E,0x08,0x14},{0x08,0x08,0x3E,0x08,0x08},
+    {0x00,0x50,0x30,0x00,0x00},{0x08,0x08,0x08,0x08,0x08},{0x00,0x60,0x60,0x00,0x00},{0x20,0x10,0x08,0x04,0x02},
+    {0x3E,0x51,0x49,0x45,0x3E},{0x00,0x42,0x7F,0x40,0x00},{0x42,0x61,0x51,0x49,0x46},{0x21,0x41,0x45,0x4B,0x31},
+    {0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},{0x3C,0x4A,0x49,0x49,0x30},{0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36},{0x06,0x49,0x49,0x29,0x1E},{0x00,0x36,0x36,0x00,0x00},{0x00,0x56,0x36,0x00,0x00},
+    {0x08,0x14,0x22,0x41,0x00},{0x14,0x14,0x14,0x14,0x14},{0x00,0x41,0x22,0x14,0x08},{0x02,0x01,0x51,0x09,0x06},
+    {0x32,0x49,0x79,0x41,0x3E},{0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},{0x3E,0x41,0x41,0x41,0x22},
+    {0x7F,0x41,0x41,0x22,0x1C},{0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},{0x3E,0x41,0x49,0x49,0x7A},
+    {0x7F,0x08,0x08,0x08,0x7F},{0x00,0x41,0x7F,0x41,0x00},{0x20,0x40,0x41,0x3F,0x01},{0x7F,0x08,0x14,0x22,0x41},
+    {0x7F,0x40,0x40,0x40,0x40},{0x7F,0x02,0x0C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},
+    {0x7F,0x09,0x09,0x09,0x06},{0x3E,0x41,0x51,0x21,0x5E},{0x7F,0x09,0x19,0x29,0x46},{0x46,0x49,0x49,0x49,0x31},
+    {0x01,0x01,0x7F,0x01,0x01},{0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},{0x3F,0x40,0x38,0x40,0x3F},
+    {0x63,0x14,0x08,0x14,0x63},{0x07,0x08,0x70,0x08,0x07},{0x61,0x51,0x49,0x45,0x43},{0x00,0x7F,0x41,0x41,0x00},
+    {0x02,0x04,0x08,0x10,0x20},{0x00,0x41,0x41,0x7F,0x00},{0x04,0x02,0x01,0x02,0x04},{0x40,0x40,0x40,0x40,0x40},
+    {0x00,0x01,0x02,0x04,0x00},{0x20,0x54,0x54,0x54,0x78},{0x7F,0x48,0x44,0x44,0x38},{0x38,0x44,0x44,0x44,0x20},
+    {0x38,0x44,0x44,0x48,0x7F},{0x38,0x54,0x54,0x54,0x18},{0x08,0x7E,0x09,0x01,0x02},{0x0C,0x52,0x52,0x52,0x3E},
+    {0x7F,0x08,0x04,0x04,0x78},{0x00,0x44,0x7D,0x40,0x00},{0x20,0x40,0x44,0x3D,0x00},{0x7F,0x10,0x28,0x44,0x00},
+    {0x00,0x41,0x7F,0x40,0x00},{0x7C,0x04,0x18,0x04,0x78},{0x7C,0x08,0x04,0x04,0x78},{0x38,0x44,0x44,0x44,0x38},
+    {0x7C,0x14,0x14,0x14,0x08},{0x08,0x14,0x14,0x18,0x7C},{0x7C,0x08,0x04,0x04,0x08},{0x48,0x54,0x54,0x54,0x20},
+    {0x04,0x3F,0x44,0x40,0x20},{0x3C,0x40,0x40,0x20,0x7C},{0x1C,0x20,0x40,0x20,0x1C},{0x3C,0x40,0x30,0x40,0x3C},
+    {0x44,0x28,0x10,0x28,0x44},{0x0C,0x50,0x50,0x50,0x3C},{0x44,0x64,0x54,0x4C,0x44},{0x00,0x08,0x36,0x41,0x00},
+    {0x00,0x00,0x7F,0x00,0x00},{0x00,0x41,0x36,0x08,0x00},{0x08,0x04,0x08,0x10,0x08},{0x00,0x00,0x00,0x00,0x00}
+};
+
+static void fb_clear_row(uint32_t row, uint32_t color)
+{
+    if (!fb_va || row >= FB_ROWS) return;
+    volatile uint32_t *base = (volatile uint32_t *)fb_va;
+    uint32_t y0 = FB_TOP_Y + row * FB_CELL_H;
+    for (uint32_t dy = 0; dy < FB_CELL_H; dy++) {
+        volatile uint32_t *line = base + (size_t)(y0 + dy) * FB_STRIDE_PX;
+        for (uint32_t x = 0; x < FB_COLS * FB_CELL_W; x++) line[x] = color;
+    }
+}
+
+static void fb_putc_locked(char ch)
+{
+    if (!fb_va || __atomic_load_n(&fb_yielded, __ATOMIC_ACQUIRE)) return;
+    if (ch == '\r') { fb_col = 0; return; }
+    if (ch == '\n') {
+        fb_col = 0;
+        fb_row = (fb_row + 1u) % FB_ROWS;
+        fb_clear_row(fb_row, FB_BG);
+        fb_clear_row((fb_row + 1u) % FB_ROWS, FB_CURSOR_BAR);
+        return;
+    }
+    if (fb_col >= FB_COLS) {
+        fb_col = 0;
+        fb_row = (fb_row + 1u) % FB_ROWS;
+        fb_clear_row(fb_row, FB_BG);
+        fb_clear_row((fb_row + 1u) % FB_ROWS, FB_CURSOR_BAR);
+    }
+    unsigned idx = ((unsigned char)ch >= 0x20u && (unsigned char)ch <= 0x7eu) ? ((unsigned char)ch - 0x20u) : 0u;
+    const uint8_t *g = font5x7[idx];
+    volatile uint32_t *base = (volatile uint32_t *)fb_va;
+    uint32_t x0 = 16u + fb_col * FB_CELL_W;
+    uint32_t y0 = FB_TOP_Y + fb_row * FB_CELL_H;
+    for (uint32_t gy = 0; gy < 7u; gy++) {
+        for (uint32_t gx = 0; gx < 5u; gx++) {
+            uint32_t c = ((g[gx] >> gy) & 1u) ? FB_FG : FB_BG;
+            for (uint32_t sy = 0; sy < FB_SCALE; sy++) {
+                volatile uint32_t *p = base + (size_t)(y0 + gy * FB_SCALE + sy) * FB_STRIDE_PX + x0 + gx * FB_SCALE;
+                p[0] = c; p[1] = c; p[2] = c;
+            }
+        }
+    }
+    fb_col++;
+}
+
+static void fb_emit_char(char ch)
+{
+    if (!__atomic_load_n(&fb_va, __ATOMIC_ACQUIRE) || __atomic_load_n(&fb_yielded, __ATOMIC_ACQUIRE)) return;
+    uint64_t irq = irq_save();
+    if (try_lock(&fb_lock)) {
+        fb_putc_locked(ch);
+        unlock(&fb_lock);
+    }
+    irq_restore(irq);
+}
+
+void tb375fc_diag_fb_yield(void)
+{
+    __atomic_store_n(&fb_yielded, 1u, __ATOMIC_RELEASE);
 }
 
 static void zero(void *p, size_t n)
@@ -175,7 +286,7 @@ static void absorb_uic_error(void)
 /* Single allow-list predicate, applied to both the request and encoded CDB.
  * No externally supplied LBA, LUN, length or DMA address is accepted by APIs.
  */
-static int write_permitted(uint32_t lba, uint32_t blocks)
+static int __attribute__((unused)) write_permitted(uint32_t lba, uint32_t blocks)
 {
     return blocks == 1 && lba >= MRD_LBA + LOG_BLOCK &&
         (uint64_t)lba + blocks <= (uint64_t)MRD_LBA + LOG_BLOCK + 2u * SLOT_BLOCKS &&
@@ -263,7 +374,7 @@ static int transfer_block(uint32_t lba, uint64_t deadline, int read)
     return 0;
 }
 
-static int write_block(uint32_t lba, uint64_t deadline)
+static int __attribute__((unused)) write_block(uint32_t lba, uint64_t deadline)
 {
     return transfer_block(lba, deadline, 0);
 }
@@ -382,9 +493,16 @@ static void append(const char *prefix, const char *text, int newline)
     for (unsigned s = 0; s < 2; s++) {
         const char *p = strings[s];
         /* Bounded for panic/stage callers; arguments must be valid C strings. */
-        for (unsigned n = 0; p && *p && n < 512u; n++) ring[total++ % STREAM_BYTES] = (uint8_t)*p++;
+        for (unsigned n = 0; p && *p && n < 512u; n++) {
+            uint8_t c = (uint8_t)*p++;
+            ring[total++ % STREAM_BYTES] = c;
+            fb_emit_char((char)c);
+        }
     }
-    if (newline) ring[total++ % STREAM_BYTES] = '\n';
+    if (newline) {
+        ring[total++ % STREAM_BYTES] = '\n';
+        fb_emit_char('\n');
+    }
     unlock(&ring_lock);
     irq_restore(irq);
 }
@@ -410,12 +528,14 @@ static void record_char(uint8_t *buffer, uint64_t *count, char c)
 void tb375fc_diag_putc(char c)
 {
     record_char(ring, &total, c);
+    fb_emit_char(c);
 }
 
 void tb375fc_diag_msgbuf_putc(char c)
 {
     /* Called under bsd_log_lock: RAM only, no printf, flush or blocking lock. */
     record_char(log_ring, &log_total, c);
+    fb_emit_char(c);
 }
 
 /* Caller holds ring_lock; each section is chronological, not a merged timeline. */
@@ -448,16 +568,16 @@ int tb375fc_diag_flush(void)
     len = snapshot_stream(len, "\n--- msgbuf ---\n", log_ring, log_total);
     unlock(&ring_lock); irq_restore(irq);
 
-    uint64_t now = ticks(), deadline = now + frequency;
+    uint64_t now = ticks();
     uint32_t next = seq + 1u, base = MRD_LBA + LOG_BLOCK + (next & 1u) * SLOT_BLOCKS;
     uint32_t previous_error = __atomic_load_n(&error_code, __ATOMIC_RELAXED);
     zero(bounce, BLOCK);
-    int result = write_block(base, deadline); /* invalidate target, keep other slot intact */
+    int result = tb375fc_ufs_write_mrdump_block(base, bounce); /* invalidate target, keep other slot intact */
     for (uint32_t off = 0; !result && off < len; off += BLOCK) {
         zero(bounce, BLOCK);
         uint32_t n = len - off < BLOCK ? len - off : BLOCK;
         for (uint32_t i = 0; i < n; i++) bounce[i] = snapshot[off + i];
-        result = write_block(base + 1u + off / BLOCK, deadline);
+        result = tb375fc_ufs_write_mrdump_block(base + 1u + off / BLOCK, bounce);
     }
     if (!result) {
         zero(bounce, BLOCK);
@@ -470,7 +590,7 @@ int tb375fc_diag_flush(void)
         put32(bounce + 40, (uint32_t)count); put32(bounce + 44, (uint32_t)(count >> 32));
         put32(bounce + 48, (uint32_t)boot_counter); put32(bounce + 52, (uint32_t)(boot_counter >> 32));
         put32(bounce + 56, previous_error); put32(bounce + 60, crc32(bounce, 60));
-        result = write_block(base, deadline); /* only now is this slot a valid record */
+        result = tb375fc_ufs_write_mrdump_block(base, bounce); /* only now is this slot a valid record */
     }
     if (!result) { seq = next; __atomic_store_n(&error_code, 0u, __ATOMIC_RELAXED); }
     last_flush = ticks();
@@ -488,12 +608,24 @@ int tb375fc_diag_vm_ready(void)
      * early virtual space before STARTUP_SUB_KMEM (osfmk/arm/io_map.c). */
     hci = ml_io_map(UFS_PA, 0x3000u);
     if (!hci) return fail(TB375FC_DIAG_NOT_READY);
+    uintptr_t mapped_fb = ml_io_map(FB_PA, FB_MAP_BYTES);
+    if (mapped_fb) {
+        fb_va = mapped_fb;
+        for (uint32_t r = 0; r < FB_ROWS; r++) fb_clear_row(r, FB_BG);
+        fb_col = 0;
+        fb_row = 0;
+        /* Replay buffered early boot stages before arm_vm_init */
+        uint64_t n = total < STREAM_BYTES ? total : STREAM_BYTES;
+        for (uint64_t i = 0; i < n; i++) {
+            fb_putc_locked((char)ring[(total - n + i) % STREAM_BYTES]);
+        }
+    }
     if (!dma_extent(list, sizeof(list), &list_pa) ||
         !dma_extent(command, sizeof(command), &command_pa) ||
         !dma_extent(bounce, sizeof(bounce), &bounce_pa)) return fail(TB375FC_DIAG_DMA);
     __atomic_store_n(&error_code, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&enabled, 1u, __ATOMIC_RELEASE);
-    append("[tbdiag] ", "VM ready; mrdump recorder enabled", 1);
+    append("[tbdiag] ", "VM ready; FB console + mrdump recorder enabled", 1);
     return tb375fc_diag_flush();
 }
 

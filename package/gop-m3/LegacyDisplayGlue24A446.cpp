@@ -196,6 +196,8 @@ extern "C" void native_legacy_vsync_observed(unsigned ev, unsigned hz) {
     }
 }
 
+extern "C" void tb375fc_diag_fb_yield(void);
+
 extern "C" void native_legacy_display_probe(void) {
     if (gLegacyStarted) return;
     unsigned reg = 0, gop = 0, phase = 0;
@@ -295,6 +297,7 @@ extern "C" void native_legacy_display_probe(void) {
     if (want_reg) {
         disp->registerService();
     }
+    tb375fc_diag_fb_yield();
     IOLog("TB375FC GopFramebuffer: NativeLegacyDisplay active (%lux%lu @ %#lx)\n",
           (unsigned long)video.v_width, (unsigned long)video.v_height, (unsigned long)video.v_baseAddr);
     native_legacy_display_checkpoint();
