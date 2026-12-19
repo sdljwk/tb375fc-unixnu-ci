@@ -268,6 +268,11 @@ def main():
     ap.add_argument("--work", required=True, type=Path, help="Build working directory")
     ap.add_argument("--out", required=True, type=Path, help="Output directory for NativeAdrenoMetal.bundle + trust.json")
     args = ap.parse_args()
+    args.upstream = args.upstream.resolve()
+    args.framework = args.framework.resolve()
+    args.mesa_src = args.mesa_src.resolve()
+    args.work = args.work.resolve()
+    args.out = args.out.resolve()
 
     sdk = read(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"])
     clang = read(["xcrun", "--sdk", "iphoneos", "--find", "clang"])
