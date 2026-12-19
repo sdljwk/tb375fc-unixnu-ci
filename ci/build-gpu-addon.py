@@ -359,7 +359,7 @@ def main():
 
     run([sys.executable, args.framework / "scripts/rust-pac-rewrite.py", exe, link_map, "libnative_metal_mali_ffi_pac.a"])
     run([strip, "-x", exe])
-    run([sys.executable, args.framework / "scripts/macho-self-bind-weak-imports.py", exe])
+    run([sys.executable, Path(__file__).resolve().parent / "macho-self-bind-weak-imports.py", exe])
 
     (bundle / "gpu-build.json").write_text(json.dumps({
         "target": "ipados-27.0.1-24A446",
