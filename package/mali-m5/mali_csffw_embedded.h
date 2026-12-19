@@ -5,7 +5,7 @@
 #pragma once
 #include <stdint.h>
 
-static uint8_t kTb375fcMaliCsfFwData[290816] __attribute__((used, aligned(16))) = {
+static const uint8_t kTb375fcMaliCsfFwData[290816] __attribute__((used, aligned(16), section("__TEXT,__const"))) = {
     'M','A','L','I','F','W','_','S','L','O','T','_','V','1','\0'
 };
 static const uint32_t kTb375fcMaliCsfFwSize = sizeof(kTb375fcMaliCsfFwData);
