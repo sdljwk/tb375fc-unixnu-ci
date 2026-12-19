@@ -62,8 +62,14 @@ static uint8_t bounce[BLOCK] ALIGN_DMA;
  * this preserves exact wrap boundaries and never takes the BSD log lock.
  * Section labels fit in the 128 bytes left in the existing on-disk payload.
  */
-#define STREAM_BYTES ((LOG_BYTES - 128u) / 2u)
-static uint8_t ring[STREAM_BYTES], log_ring[STREAM_BYTES], snapshot[LOG_BYTES];
+#define CON_BYTES 8192u
+#define MSG_BYTES 12288u
+#define GPU_BYTES (LOG_BYTES - 128u - CON_BYTES - MSG_BYTES)
+_Static_assert(CON_BYTES + MSG_BYTES + GPU_BYTES + 128u == LOG_BYTES, "diag split");
+static uint8_t ring[CON_BYTES], log_ring[MSG_BYTES], gpu_ring[GPU_BYTES], snapshot[LOG_BYTES];
+static char gpu_line[240];
+static uint32_t gpu_line_len;
+static uint64_t gpu_total;
 static uint32_t ring_lock, io_lock, enabled, stopped, vm_called;
 static uint32_t dropped, panic_seen, error_code = TB375FC_DIAG_NOT_READY;
 static uint32_t seq, writes, errors;
@@ -495,12 +501,12 @@ static void append(const char *prefix, const char *text, int newline)
         /* Bounded for panic/stage callers; arguments must be valid C strings. */
         for (unsigned n = 0; p && *p && n < 512u; n++) {
             uint8_t c = (uint8_t)*p++;
-            ring[total++ % STREAM_BYTES] = c;
+            ring[total++ % CON_BYTES] = c;
             fb_emit_char((char)c);
         }
     }
     if (newline) {
-        ring[total++ % STREAM_BYTES] = '\n';
+        ring[total++ % CON_BYTES] = '\n';
         fb_emit_char('\n');
     }
     unlock(&ring_lock);
@@ -515,11 +521,11 @@ void tb375fc_diag_early_init(void)
     append("[tbdiag] ", "early RAM recorder", 1);
 }
 
-static void record_char(uint8_t *buffer, uint64_t *count, char c)
+static void record_char(uint8_t *buffer, uint64_t *count, char c, uint32_t size)
 {
     uint64_t irq = irq_save();
     if (try_lock(&ring_lock)) {
-        buffer[(*count)++ % STREAM_BYTES] = (uint8_t)c;
+        buffer[(*count)++ % size] = (uint8_t)c;
         unlock(&ring_lock);
     } else __atomic_fetch_add(&dropped, 1u, __ATOMIC_RELAXED);
     irq_restore(irq);
@@ -527,25 +533,67 @@ static void record_char(uint8_t *buffer, uint64_t *count, char c)
 
 void tb375fc_diag_putc(char c)
 {
-    record_char(ring, &total, c);
+    record_char(ring, &total, c, CON_BYTES);
     fb_emit_char(c);
+}
+
+static int gpu_line_has(const char *tag)
+{
+    uint32_t tlen = 0;
+    while (tag[tlen]) tlen++;
+    if (!tlen || tlen > gpu_line_len) return 0;
+    for (uint32_t i = 0; i + tlen <= gpu_line_len; i++) {
+        uint32_t j = 0;
+        while (j < tlen && gpu_line[i + j] == tag[j]) j++;
+        if (j == tlen) return 1;
+    }
+    return 0;
+}
+
+static void gpu_filter_char(char c)
+{
+    if (c != '\n') {
+        if (gpu_line_len < sizeof(gpu_line)) {
+            gpu_line[gpu_line_len++] = c;
+        }
+        return;
+    }
+    static const char *const tags[] = {
+        "Mali", "AGX", "NativeAdreno", "IOUC", "MACF", "iokit",
+        "Metal", "GPU", "gpu", "addon", "panic", "M3-STAT", "Corpse"
+    };
+    int match = 0;
+    for (unsigned t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {
+        if (gpu_line_has(tags[t])) {
+            match = 1;
+            break;
+        }
+    }
+    if (match) {
+        for (uint32_t i = 0; i < gpu_line_len; i++) {
+            record_char(gpu_ring, &gpu_total, gpu_line[i], GPU_BYTES);
+        }
+        record_char(gpu_ring, &gpu_total, '\n', GPU_BYTES);
+    }
+    gpu_line_len = 0;
 }
 
 void tb375fc_diag_msgbuf_putc(char c)
 {
     /* Called under bsd_log_lock: RAM only, no printf, flush or blocking lock. */
-    record_char(log_ring, &log_total, c);
+    record_char(log_ring, &log_total, c, MSG_BYTES);
+    gpu_filter_char(c);
     fb_emit_char(c);
 }
 
 /* Caller holds ring_lock; each section is chronological, not a merged timeline. */
 static uint32_t snapshot_stream(uint32_t off, const char *title,
-    const uint8_t *buffer, uint64_t count)
+    const uint8_t *buffer, uint64_t count, uint32_t size)
 {
     while (*title) snapshot[off++] = (uint8_t)*title++;
-    uint32_t len = count < STREAM_BYTES ? (uint32_t)count : STREAM_BYTES;
+    uint32_t len = count < size ? (uint32_t)count : size;
     for (uint32_t i = 0; i < len; i++)
-        snapshot[off++] = buffer[(count - len + i) % STREAM_BYTES];
+        snapshot[off++] = buffer[(count - len + i) % size];
     return off;
 }
 
@@ -563,9 +611,10 @@ int tb375fc_diag_flush(void)
         return -(int)TB375FC_DIAG_BUSY;
     }
     uint64_t count = total + log_total;
-    int wrapped = total > STREAM_BYTES || log_total > STREAM_BYTES;
-    uint32_t len = snapshot_stream(0, "--- console ---\n", ring, total);
-    len = snapshot_stream(len, "\n--- msgbuf ---\n", log_ring, log_total);
+    int wrapped = total > CON_BYTES || log_total > MSG_BYTES || gpu_total > GPU_BYTES;
+    uint32_t len = snapshot_stream(0, "--- console ---\n", ring, total, CON_BYTES);
+    len = snapshot_stream(len, "\n--- msgbuf ---\n", log_ring, log_total, MSG_BYTES);
+    len = snapshot_stream(len, "\n--- gpu ---\n", gpu_ring, gpu_total, GPU_BYTES);
     unlock(&ring_lock); irq_restore(irq);
 
     uint64_t now = ticks();
@@ -615,9 +664,9 @@ int tb375fc_diag_vm_ready(void)
         fb_col = 0;
         fb_row = 0;
         /* Replay buffered early boot stages before arm_vm_init */
-        uint64_t n = total < STREAM_BYTES ? total : STREAM_BYTES;
+        uint64_t n = total < CON_BYTES ? total : CON_BYTES;
         for (uint64_t i = 0; i < n; i++) {
-            fb_putc_locked((char)ring[(total - n + i) % STREAM_BYTES]);
+            fb_putc_locked((char)ring[(total - n + i) % CON_BYTES]);
         }
     }
     if (!dma_extent(list, sizeof(list), &list_pa) ||

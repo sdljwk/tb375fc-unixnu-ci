@@ -2714,6 +2714,7 @@ bool Tb375fcMali::start(IOService *provider) {
     if (!IOService::start(provider)) return false;
     setName(TB375FC_MALI_SERVICE_NAME);
     setProperty("NativeSandboxGrantAll", kOSBooleanTrue);
+    setProperty("NativeSandboxGrantProcess", "*");
     registerService();
     return true;
 }

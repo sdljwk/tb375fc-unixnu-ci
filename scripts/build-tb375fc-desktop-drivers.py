@@ -217,7 +217,7 @@ def main():
     mali_incs = ["-I", str(mali_dir), "-I", osfmk_inc]
 
     mali_drv_o = mali_out / "Tb375fcMaliDriver.o"
-    compile_one(build_mod, cxx_rec, mali_dir / "Tb375fcMaliDriver.cpp", mali_drv_o, mali_incs)
+    compile_one(build_mod, cxx_rec, mali_dir / "Tb375fcMaliDriver.cpp", mali_drv_o, mali_incs, ["-DTb375fcMaliUserClient=AGXDeviceUserClient"])
     mali_drv_late = make_late(objcopy, mali_drv_o, "Tb375fcMaliDriver.cpp")
 
     vdec_o = mali_out / "Tb375fcVdec.o"
