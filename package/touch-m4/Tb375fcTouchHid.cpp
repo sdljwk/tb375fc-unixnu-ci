@@ -12,13 +12,47 @@
 #include "Nvt36532Protocol.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <string.h>
+
+/* Matches NativeLegacyDisplay::containerID() ("builtin-display-container" FNV-1a UUID v5)
+ * so CoreDisplay / backboardd binds this digitizer directly to the primary display. */
+static void tb375fc_display_container_uuid(char out[37]) {
+    uint64_t seed = 0;
+    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
+        if (id && id->getLength() >= sizeof(seed)) {
+            memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+        }
+        chosen->release();
+    }
+    static const char label[] = "builtin-display-container";
+    uint8_t u[16];
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ull;
+    for (unsigned half = 0; half < 2u; ++half) {
+        for (const char *c = label; *c; ++c) h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+        h = (h ^ half) * 0x100000001b3ull;
+        for (unsigned i = 0; i < 8u; ++i) u[half * 8u + i] = (uint8_t)(h >> (8u * i));
+    }
+    u[6] = (uint8_t)((u[6] & 0x0fu) | 0x50u);
+    u[8] = (uint8_t)((u[8] & 0x3fu) | 0x80u);
+    static const char hex[] = "0123456789ABCDEF";
+    unsigned pos = 0;
+    for (unsigned i = 0; i < 16u; ++i) {
+        if (i == 4u || i == 6u || i == 8u || i == 10u) out[pos++] = '-';
+        out[pos++] = hex[(u[i] >> 4) & 0xfu];
+        out[pos++] = hex[u[i] & 0xfu];
+    }
+    out[pos] = '\0';
+}
 
 /* One Finger Logical Collection (0x0D / 0x22) -> 6 bytes per finger slot:
  *   byte 0: bit0=TipSwitch(0x42), bit1=InRange(0x32), bit2=Confidence(0x47), bits[7:3]=Const(0)
@@ -174,6 +208,11 @@ bool Tb375fcTouchHid::handleStart(IOService *provider) {
     setProperty("PrimaryUsagePage", 0x0DULL, 32);
     setProperty("PrimaryUsage", 0x04ULL, 32);
     setProperty("ContactCountMaximum", (unsigned long long)NVT_MAX_SLOTS, 32);
+    {
+        char cid[37];
+        tb375fc_display_container_uuid(cid);
+        setProperty("kUSBContainerID", cid);
+    }
     if (OSDictionary *dims = OSDictionary::withCapacity(2)) {
         /* Portrait native surface matching display-rotation=270 (171.1 mm x 273.8 mm) */
         if (OSNumber *w = OSNumber::withNumber((1711ULL << 16) / 10ULL, 32)) {
@@ -328,14 +367,22 @@ extern "C" void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out) {
             uint32_t pu_v  = pu  ? pu->unsigned32BitValue()  : 0u;
             bool bi_v = (bi == kOSBooleanTrue);
             bool di_v = (di == kOSBooleanTrue);
-            /* Ensure backboardd digitizer classification properties are populated on the matched event service. */
+            /* Ensure backboardd digitizer classification properties are populated on both IOHIDInterface and event service. */
+            char cid[37];
+            tb375fc_display_container_uuid(cid);
+            iface->setProperty("Built-In", kOSBooleanTrue);
+            iface->setProperty("DisplayIntegrated", kOSBooleanTrue);
+            iface->setProperty("PrimaryUsagePage", 0x0DULL, 32);
+            iface->setProperty("PrimaryUsage", 0x04ULL, 32);
+            iface->setProperty("kUSBContainerID", cid);
             bool patched = false;
             if (!bi_v) { esvc->setProperty("Built-In", kOSBooleanTrue); patched = true; }
             if (!di_v) { esvc->setProperty("DisplayIntegrated", kOSBooleanTrue); patched = true; }
             if (pup_v != 0x0Du) { esvc->setProperty("PrimaryUsagePage", 0x0DULL, 32); patched = true; }
             if (pu_v != 0x04u)  { esvc->setProperty("PrimaryUsage", 0x04ULL, 32); patched = true; }
-            IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s pup=0x%x pu=0x%x bi=%d di=%d patched=%d\n",
-                  iface_cls, esvc_cls, pup_v, pu_v, (int)bi_v, (int)di_v, (int)patched);
+            esvc->setProperty("kUSBContainerID", cid);
+            IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s pup=0x%x pu=0x%x bi=%d di=%d patched=%d cid=%s\n",
+                  iface_cls, esvc_cls, pup_v, pu_v, (int)bi_v, (int)di_v, (int)patched, cid);
             if (event_svc_found_out) *event_svc_found_out = true;
         }
         g_it->release();
