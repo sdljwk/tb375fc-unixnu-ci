@@ -119,7 +119,7 @@ static inline uint64_t tbTicksToUs(uint64_t ticks) {
 }
 // The panel's refresh rate in Hz for the tick and the refresh properties below (0: none, the render server's own 1/60 s). By default
 // boot-arg vsync; a platform may answer otherwise (its display device's mode).
-extern "C" __attribute__((weak)) unsigned native_legacy_refresh_hz(void) {
+extern "C" __attribute__((weak, visibility("hidden"))) unsigned native_legacy_refresh_hz(void) {
     unsigned hz=0;
     if(PE_parse_boot_argn("disp-hz",&hz,sizeof(hz)) && hz>0 && hz<=240) return hz;
     PE_parse_boot_argn("vsync",&hz,sizeof(hz));

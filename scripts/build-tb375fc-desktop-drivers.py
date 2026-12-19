@@ -144,8 +144,8 @@ def compile_one(build_mod, rec, src: Path, obj: Path, includes: list[str], extra
         raise SystemExit(f"Compile FAILED for {src}:\n" + res.stdout[-8000:])
 
 
-def assemble_one(clang_bin: str, asm_src: Path, obj: Path):
-    cmd = [clang_bin, "-target", "arm64e-apple-ios27.0", "-c", str(asm_src), "-o", str(obj)]
+def assemble_one(clang_bin: str, sdk: str, asm_src: Path, obj: Path):
+    cmd = [clang_bin, "-arch", "arm64e", "-mkernel", "-isysroot", sdk, "-c", str(asm_src), "-o", str(obj)]
     res = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if res.returncode:
         raise SystemExit(f"Assemble FAILED for {asm_src}:\n" + res.stdout[-4000:])
@@ -156,6 +156,7 @@ def main():
     cxx_rec = json.loads((ROOT / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json").read_text().strip().rstrip(","))
     c_rec = json.loads((ROOT / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json").read_text().strip().rstrip(","))
     clang_bin = cxx_rec["arguments"][0]
+    iphoneos_sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     objcopy = shutil.which("llvm-objcopy") or "/opt/homebrew/opt/llvm/bin/llvm-objcopy"
     osfmk_inc = str(ROOT / ".cache/xnu-work/osfmk")
 
@@ -190,8 +191,8 @@ def main():
 
     gop_bind_o = gop_out / "gop-24A446-bindings.o"
     gop_abs_o = gop_out / "gop-24A446-abs.o"
-    assemble_one(clang_bin, gop_dir / "gop-24A446-bindings.S", gop_bind_o)
-    assemble_one(clang_bin, gop_dir / "gop-24A446-abs.S", gop_abs_o)
+    assemble_one(clang_bin, iphoneos_sdk, gop_dir / "gop-24A446-bindings.S", gop_bind_o)
+    assemble_one(clang_bin, iphoneos_sdk, gop_dir / "gop-24A446-abs.S", gop_abs_o)
 
     gop_arc = OUT / "libTb375fcGop.a"
     gop_arc.unlink(missing_ok=True)
@@ -252,8 +253,8 @@ def main():
 
     t_bind_o = t_out / "touch-24A446-bindings.o"
     t_abs_o = t_out / "touch-24A446-abs.o"
-    assemble_one(clang_bin, t_dir / "touch-24A446-bindings.S", t_bind_o)
-    assemble_one(clang_bin, t_dir / "touch-24A446-abs.S", t_abs_o)
+    assemble_one(clang_bin, iphoneos_sdk, t_dir / "touch-24A446-bindings.S", t_bind_o)
+    assemble_one(clang_bin, iphoneos_sdk, t_dir / "touch-24A446-abs.S", t_abs_o)
     touch_objs.extend([str(t_bind_o), str(t_abs_o)])
 
     t_arc = OUT / "libTb375fcTouch.a"
