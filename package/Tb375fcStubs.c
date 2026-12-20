@@ -71,3 +71,34 @@ HIDDEN_WEAK uint32_t tb375fc_mali_wait_ws_idle(uint32_t max_us)
     (void)max_us;
     return 0;
 }
+
+/* macOS 27.3 ArmCpu / RamBlock / exit-trace / optional desktop driver weak defaults */
+HIDDEN_WEAK void *arm64_platform_idle_enter_hook = 0;
+HIDDEN_WEAK void *arm64_platform_idle_resume_hook = 0;
+HIDDEN_WEAK void *arm64_platform_sleep_hook = 0;
+HIDDEN_WEAK volatile int native_external_display_active = 0;
+HIDDEN_WEAK volatile int native_legacy_panel_off = 0;
+HIDDEN_WEAK volatile int sheng_system_sleeping = 0;
+
+HIDDEN_WEAK void native_exit_trace(void *p, int rv)
+{
+    (void)p; (void)rv;
+}
+
+HIDDEN_WEAK int sheng_sched_has_active_gpu_render(void)
+{
+    return 0;
+}
+
+HIDDEN_WEAK int native_ufs_store_readv(uint64_t lba, const void *iov, uint32_t count)
+{
+    (void)lba; (void)iov; (void)count;
+    return -1;
+}
+
+HIDDEN_WEAK void native_legacy_display_late_probe(void) {}
+HIDDEN_WEAK void tb375fc_aks_probe(void) {}
+HIDDEN_WEAK void tb375fc_backlight_probe(void) {}
+HIDDEN_WEAK void tb375fc_buttons_probe(void) {}
+HIDDEN_WEAK void tb375fc_mali_probe(void) {}
+HIDDEN_WEAK void tb375fc_touch_probe(void) {}
