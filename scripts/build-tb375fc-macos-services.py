@@ -90,7 +90,7 @@ def main():
     objs.append(pwr_o)
 
     # 3. Touch (MT6897 SPI2 + NT36532 + EINT9 + macOS IOHIDDevice runtime adoption)
-    for cname in ("Mt6897Spi.c", "Nvt36532Protocol.c", "NvtFwSlot.c"):
+    for cname in ("Mt6897Spi.c", "Nvt36532Protocol.c"):
         co = out / (Path(cname).stem + ".o")
         compile_one(build_mod, c_rec, device / "package/touch-m4" / cname, co, touch_inc)
         objs.append(co)
