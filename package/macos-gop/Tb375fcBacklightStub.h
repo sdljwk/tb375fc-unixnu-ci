@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define TB710FU_BACKLIGHT_MAX_NITS 500u
+#define TB710FU_SY7758_MAX_LEVEL 4095u
 
 static inline bool tb710fu_backlight_start_native(int *percent) {
     if (percent) *percent = 80;
