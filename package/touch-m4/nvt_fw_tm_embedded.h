@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static const uint8_t kNvtFwTm[245760] __attribute__((used, aligned(16), section("__TEXT,__const"))) = {
+static const uint8_t kNvtFwTm[245760] __attribute__((used, aligned(16), section("__DATA,__data"))) = {
     'N','V','T','F','W','_','S','L','O','T','_','V','1','\0'
 };
 static const size_t kNvtFwTmLen = sizeof(kNvtFwTm);
