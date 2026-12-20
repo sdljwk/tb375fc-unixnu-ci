@@ -388,7 +388,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         raise SystemExit('NativeLegacyDisplay.cpp offline-legacy-pm anchor changed')
     text = text.replace(
         pm_anchor,
-        '        if(!bootMapping && !startHardware()){IOLog("TB375FC GopDisplay: startHardware failed\n");return false;}\n' + pm_anchor,
+        '        if(!bootMapping && !startHardware()){IOLog("TB375FC GopDisplay: startHardware failed\\n");return false;}\n' + pm_anchor,
         1)
 
     text = text.replace('mapDeviceMemoryWithIndex(0,kIOMapInhibitCache)', 'mapDeviceMemoryWithIndex(0,kIOMapWriteCombineCache)', 1)
