@@ -2,6 +2,10 @@ name: TB375FC macOS 27.3 bootshim
 
 on:
   workflow_dispatch:
+  push:
+    branches: [macos27]
+    paths:
+      - ".github/workflows/macos-bootshim.yml"
 
 permissions:
   contents: read
