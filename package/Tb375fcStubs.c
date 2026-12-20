@@ -113,6 +113,12 @@ HIDDEN_WEAK bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa, const voi
 HIDDEN_WEAK void sheng_display_standby_notify(bool off) { (void)off; }
 HIDDEN_WEAK void sheng_display_standby_wait_awake(void) {}
 HIDDEN_WEAK void native_adreno_scanout_released(void) {}
+
+/* Final 4 weak defaults for GopDisplaySupport / Tb375fcTouchProbe */
+HIDDEN_WEAK volatile int gTb375fcDisplayOff = 0;
+HIDDEN_WEAK volatile uint64_t native_legacy_pipe_stats[8] = {0};
+HIDDEN_WEAK int tb375fc_stylus_dispatch_gesture(uint32_t kind) { (void)kind; return 0; }
+HIDDEN_WEAK void *tb375fc_stylus_mgmt_hid_allocate(void) { return 0; }
 HIDDEN_WEAK void tb375fc_backlight_probe(void) {}
 HIDDEN_WEAK void tb375fc_buttons_probe(void) {}
 HIDDEN_WEAK void tb375fc_mali_probe(void) {}
