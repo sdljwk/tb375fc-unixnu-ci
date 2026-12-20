@@ -436,7 +436,7 @@ def main():
     for path, extra_flags in ((gen_display, ['-DNATIVE_LEGACY_MACOS=1', '-Wno-error']),):
         obj = output / (path.stem + '.o')
         command = adapter.compile_command(cpp_record, path, obj, includes, extra_flags)
-        command = ['--target=arm64e-apple-ios27.0' if v.startswith('--target=') else v for v in command]
+        command = ['--target=arm64e-apple-ios27.0' if str(v).startswith('--target=') else v for v in command]
         result = subprocess.run(command, cwd=cpp_record['directory'], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         (output / (path.stem + '.log')).write_text(result.stdout)
@@ -518,7 +518,7 @@ def main():
     for source in (pkg_gop / 'GopDisplayStart.cpp', pkg_gop / 'GopDisplaySupport.cpp', output / 'GopDisplayTraits.cpp'):
         obj = output / (source.stem + '.o')
         command = adapter.compile_command(cpp_record, source, obj, includes, a750_flags)
-        command = ['--target=arm64e-apple-ios27.0' if v.startswith('--target=') else v for v in command]
+        command = ['--target=arm64e-apple-ios27.0' if str(v).startswith('--target=') else v for v in command]
         result = subprocess.run(command, cwd=cpp_record['directory'], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         (output / (source.stem + '.log')).write_text(result.stdout)
