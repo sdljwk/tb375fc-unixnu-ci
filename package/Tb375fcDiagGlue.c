@@ -186,9 +186,35 @@ tb375fc_glue_process(int pid, const char *name, const char *stage)
 	tb375fc_diag_putc('\n');
 }
 
+#define L1_RING_N 24u
+struct l1_sys_rec {
+	uint16_t code;
+	int16_t err;
+	char detail[48];
+};
+static struct l1_sys_rec l1_ring[L1_RING_N];
+static uint32_t l1_ring_idx;
+
 void
 tb375fc_glue_exit(int pid, const char *name, int rv, unsigned ns, uint64_t code)
 {
+	if (pid == 1) {
+		uint32_t end = __atomic_load_n(&l1_ring_idx, __ATOMIC_RELAXED);
+		uint32_t start = end > L1_RING_N ? end - L1_RING_N : 0;
+		put_str("[l1-tail] last syscalls before launchd exit:\n");
+		for (uint32_t i = start; i < end; i++) {
+			struct l1_sys_rec *r = &l1_ring[i % L1_RING_N];
+			put_str("[l1] #");
+			put_dec((int64_t)r->code);
+			put_str(" err=");
+			put_dec((int64_t)r->err);
+			if (r->detail[0]) {
+				put_str(" ");
+				put_str(r->detail);
+			}
+			tb375fc_diag_putc('\n');
+		}
+	}
 	put_str("[exit] ");
 	put_str(name);
 	tb375fc_diag_putc('[');
@@ -334,6 +360,26 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 		trace_sysctl(pid, name, code, args);
 	}
 	if (phase == 0) {
+		if (pid == 1 && args) {
+			uint32_t slot = __atomic_fetch_add(&l1_ring_idx, 1, __ATOMIC_RELAXED) % L1_RING_N;
+			l1_ring[slot].code = (uint16_t)code;
+			l1_ring[slot].err = -1;
+			l1_ring[slot].detail[0] = 0;
+			uint64_t str_addr = 0;
+			if (code == 5 || code == 33 || code == 274 || code == 338 || code == 340 || code == 398) {
+				str_addr = args[0];
+			} else if (code == 244 || code == 463 || code == 466 || code == 470) {
+				str_addr = args[1];
+			}
+			if (str_addr) {
+				vm_size_t done = 0;
+				if (copyinstr(str_addr, l1_ring[slot].detail, sizeof(l1_ring[slot].detail), &done) == 0 || done) {
+					l1_ring[slot].detail[sizeof(l1_ring[slot].detail) - 1] = 0;
+				} else {
+					l1_ring[slot].detail[0] = 0;
+				}
+			}
+		}
 		sys_inflight[pid] = (uint16_t)(code + 1);
 		__atomic_fetch_add(&sys_total, 1, __ATOMIC_RELAXED);
 		if (name) {
@@ -344,6 +390,15 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 			sys_name[pid][i] = 0;
 		}
 		return;
+	}
+	if (pid == 1) {
+		uint32_t cur = __atomic_load_n(&l1_ring_idx, __ATOMIC_RELAXED);
+		if (cur > 0) {
+			uint32_t slot = (cur - 1) % L1_RING_N;
+			if (l1_ring[slot].code == (uint16_t)code) {
+				l1_ring[slot].err = (int16_t)err;
+			}
+		}
 	}
 	sys_inflight[pid] = 0;
 	if (__atomic_fetch_add(&sys_count[pid], 1, __ATOMIC_RELAXED) >= SYS_PER_PID) {
