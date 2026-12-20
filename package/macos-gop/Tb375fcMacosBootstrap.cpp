@@ -51,4 +51,4 @@ static void tb375fc_macos_desktop_init(void)
 
 }  // namespace
 
-STARTUP(IOKIT, STARTUP_RANK_LAST, tb375fc_macos_desktop_init);
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, tb375fc_macos_desktop_init);
