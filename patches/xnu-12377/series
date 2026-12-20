@@ -7,3 +7,4 @@ tb375fc-msgbuf-tap.patch
 tb375fc-user-trace.patch
 xnu-vm-kern-kmem-io-512m.patch
 tb375fc-kernel-stack-alignment.patch
+tb375fc-macos-user-va-pmap.patch
