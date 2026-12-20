@@ -8,7 +8,7 @@
    msr daifset, #15
    mrs x6, ctr_el0
    ubfx x6, x6, #16, #4
-@@ -77,10 +78,23 @@
+@@ -77,10 +78,24 @@
    add x4, x4, x6
    cmp x4, x5
    b.lo 1b
@@ -33,7 +33,7 @@
    mrs x4, sctlr_el1
    bic x4, x4, #1
    bic x4, x4, #4
-@@ -90,4 +104,57 @@
+@@ -90,4 +105,57 @@
    tlbi vmalle1
    dsb sy
    isb
