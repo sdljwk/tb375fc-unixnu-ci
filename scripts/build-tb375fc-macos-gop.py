@@ -430,8 +430,12 @@ def main():
     gen_display.write_text(transform_display(gop_dir / DISPLAY_SOURCE))
 
     pkg_gop = device / 'package/macos-gop'
-    includes = [output, gop_dir, pkg_gop, device / 'package', tree / '.cache/xnu-work/osfmk',
-                tree / '.cache/xnu-work/libkern']
+    includes = [
+        '-I', str(output), '-I', str(gop_dir), '-I', str(pkg_gop),
+        '-I', str(device / 'package'),
+        '-I', str(tree / '.cache/xnu-work/osfmk'),
+        '-I', str(tree / '.cache/xnu-work/libkern'),
+    ]
     objects = []
     for path, extra_flags in ((gen_display, ['-DNATIVE_LEGACY_MACOS=1', '-Wno-error']),):
         obj = output / (path.stem + '.o')

@@ -48,7 +48,8 @@ def generate_eth_slots(fixture: Path, out_header: Path):
 
 def compile_one(build_mod, rec, src: Path, obj: Path, includes: list[Path], extra: list[str] | None = None):
     extra = extra or []
-    cmd = build_mod.compile_command(rec, src, obj, [str(i) for i in includes], ["-Wno-error", *extra])
+    inc_flags = [x for i in includes for x in ("-I", str(i))]
+    cmd = build_mod.compile_command(rec, src, obj, inc_flags, ["-Wno-error", *extra])
     cmd = ["--target=arm64e-apple-ios27.0" if str(v).startswith("--target=") else v for v in cmd]
     res = subprocess.run(cmd, cwd=rec["directory"], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     obj.with_suffix(".log").write_text(res.stdout)
