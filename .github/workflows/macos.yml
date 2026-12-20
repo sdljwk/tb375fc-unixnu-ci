@@ -112,10 +112,10 @@ jobs:
             find "$WORK/tree/build/xnu/fileset-reference" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
           fi
 
-      - name: Initialize ArmCpu submodule
+      - name: Initialize ArmCpu and GopFramebuffer submodules
         working-directory: framework
         run: |
-          git submodule update --init drivers/ArmCpu
+          git submodule update --init drivers/ArmCpu drivers/GopFramebuffer
 
       - name: Build the arm64e kernel and read-only UFS adapter
         id: kernel

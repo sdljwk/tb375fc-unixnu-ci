@@ -23,7 +23,8 @@ defconfig = "bootstrap_defconfig"
 archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform",
             "component:ArmCpu", "build-libpthread-kernel.py",
             "component:RamBlock",
-            "build-tb375fc-stubs.py", "build-tb375fc-storage.py"]
+            "build-tb375fc-stubs.py", "build-tb375fc-storage.py",
+            "build-tb375fc-macos-gop.py", "build-tb375fc-macos-services.py"]
 config_fragments = ["arch:configs/common.config", "soc:configs/mt6897.config", "os:configs/macos.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
 
