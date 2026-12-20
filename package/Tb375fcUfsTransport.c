@@ -49,8 +49,8 @@ static uint8_t  write_win_lun = 0xffu;
  *   - iPadOS 27 RO roots       [16,990,208 .. 20,836,351]: PHYSICALLY UNWRITABLE (read-only in kernel)
  *   - 64 MiB guard band        [20,836,352 .. 20,852,735]: PHYSICALLY UNWRITABLE
  *   - iPadOS 27 32 GiB Data    [20,852,736 .. 29,250,000): ONLY WRITABLE ZONE (8,397,264 blocks = 32.033 GiB) */
-#define TB375FC_IPADOS_DATA_FLOOR_LBA      20852736u
-#define TB375FC_IPADOS_DATA_CEIL_EXCL_LBA  29250000u
+#define TB375FC_IPADOS_DATA_FLOOR_LBA      21260288u
+#define TB375FC_IPADOS_DATA_CEIL_EXCL_LBA  29660000u
 
 static int range_in_safe_zone(uint32_t first, uint32_t count)
 {
