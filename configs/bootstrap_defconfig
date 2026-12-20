@@ -18,7 +18,7 @@ CONFIG_XNU_NATIVE_PAN=y
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 CONFIG_XNU_ARMVIRT_PLATFORM=n
 # weak hooks of the sheng 27 bring-up patches (package/Tb375fcStubs.c)
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/tb375fc-stubs/libTb375fcStubs.a -Wl,-force_load,{tree}/build/tb375fc-storage/libTb375fcStorage.a -Wl,-force_load,{tree}/build/tb375fc-desktop/libTb375fcGop.a -Wl,-force_load,{tree}/build/tb375fc-desktop/libTb375fcBacklight.a -Wl,-force_load,{tree}/build/tb375fc-desktop/libTb375fcTouch.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/tb375fc-stubs/libTb375fcStubs.a -Wl,-force_load,{tree}/build/tb375fc-storage/libTb375fcStorage.a"
 # XnuPrelink needs chained fixups + split-segment records in the native kernel (as UniXNU-sheng 27)
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 # Full iPadOS 27 system (2026-11-09): OS root window + SystemOS cryptex window on tb_ipados (sdc83).
@@ -32,4 +32,4 @@ CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
 CONFIG_XNU_NATIVE_RAM_BLOCK=y
 CONFIG_XNU_OWNER_BOOT_MANIFEST=y
 CONFIG_XNU_OWNER_DATA_MOUNT=y
-CONFIG_XNU_OWNER_DATA_VOLUME_UUID="65220E14-EE5C-4DE0-9211-FCA573354022"
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="79D7A53A-2BD7-47BE-A138-3AEF38CDD0FA"
