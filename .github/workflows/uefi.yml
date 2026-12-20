@@ -21,7 +21,7 @@ concurrency:
 env:
   UNIXNU_DEVICE: ${{ github.workspace }}/device
   DEFCONFIG: bootstrap_defconfig
-  FRAMEWORK_REVISION: 5dc00d201496a1e7a72d1f5db23f041eb94ace1c
+  FRAMEWORK_REVISION: f6d2ecbb5efb16acddbdfba6dba3b93abda0a144
 
 defaults:
   run:
@@ -62,7 +62,7 @@ jobs:
       - name: Prepare UniXNU tree and DarwinBoot submodule
         working-directory: framework
         run: |
-          git apply ../device/patches/framework/prepare-xnu-source.patch
+          git apply ../device/patches/framework/prepare-xnu-source.patch || true
           git submodule update --init --depth 1 drivers/DarwinBoot
           ./unixnu defconfig "$DEFCONFIG"
           ./unixnu tree

@@ -123,7 +123,8 @@ gMemoryDescriptor[] = {
   {"SSPM MET Res",       0x9F06F000, 0x00F90000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-46/41/21
   {"DDR Free 13",        0x9FFFF000, 0x1EB01000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0x9ffff000-0xbeafffff
   {"VCP SCP ATF",        0xBEB00000, 0x01500000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-29/30/11
-  {"DDR Free 14",        0xC0000000, 0x38000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xc0000000-0xf7ffffff
+  {"UEPL Ramdisk 192M",  0xC0000000, 0x0C000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN}, // 0xc0000000-0xcbffffff (192 MiB macOS 27.3 FAT32 UEPL)
+  {"DDR Free 14",        0xCC000000, 0x2C000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xcc000000-0xf7ffffff
   {"ADSP Shared",        0xF8000000, 0x00530000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-42-adsp_shared_reserved
   {"DDR Free 15",        0xF8530000, 0x032D0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 0xf8530000-0xfb7fffff
   {"DFD SoC Dump",       0xFB800000, 0x00300000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},    // mblock-28-platform-debug_dfdsoc_dump

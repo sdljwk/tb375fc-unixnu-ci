@@ -44,7 +44,7 @@ STATIC CONST EFI_GUID  mExitBootServicesGuid = {
 };
 
 #define TB375FC_PLANB_BASE     0x40800150ULL   /* Plan B: FAT volume appended directly behind FD */
-#define TB375FC_RAMDISK_BASE   0x66F00000ULL   /* LK ramdisk window: UEPL payload destination */
+#define TB375FC_RAMDISK_BASE   0xC0000000ULL   /* 192 MiB UEPL payload destination in DDR Free 14 */
 #define TB375FC_BLOCK_SIZE     512U
 #define TB375FC_LABEL          "TB375FC"
 

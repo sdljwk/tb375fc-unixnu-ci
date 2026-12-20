@@ -44,32 +44,34 @@ jobs:
           mkdir -p devices/tb375fc
           cp ../loader-src/uefi/devices/tb375fc/board.toml devices/tb375fc/board.toml
 
-      - name: Patch mtkloader for 128MiB UEPL LZMA window and direct Slot-B UEFI boot
+      - name: Patch mtkloader for 192MiB UEPL LZMA window at 0xC0000000 and direct Slot-B UEFI boot
         run: |
           cd base
           python3 - <<'PY'
-          # 1. Raise HAKIOS_LOADER_UEFI_RAMDISK_SIZE from 64MiB to 128MiB and enter boot_uefi directly
+          # 1. Raise HAKIOS_LOADER_UEFI_RAMDISK_SIZE from 64MiB to 192MiB (0xC000000) and enter boot_uefi directly
           p = 'loader/mtkloader.c'
           s = open(p).read()
           old_sz = '#define HAKIOS_LOADER_UEFI_RAMDISK_SIZE  0x4000000ULL'
-          new_sz = '#define HAKIOS_LOADER_UEFI_RAMDISK_SIZE  0x8000000ULL'
+          new_sz = '#define HAKIOS_LOADER_UEFI_RAMDISK_SIZE  0xC000000ULL'
           assert old_sz in s, 'RAMDISK_SIZE define not found'
           s = s.replace(old_sz, new_sz, 1)
+          s = s.replace('0x66f00000', '0xc0000000').replace('0x66F00000', '0xC0000000')
 
           needle = '\tstruct pmsg_requests req;\n'
-          ins = ('\tout("TB375FC Slot-B: direct UEFI boot (128MiB LZMA UEPL)\\n");\n'
+          ins = ('\tout("TB375FC Slot-B: direct UEFI boot (192MiB LZMA UEPL @ 0xC0000000)\\n");\n'
                  '\tboot_uefi(0x123456789abcdef0ULL);\n')
           assert needle in s, 'pmsg_requests declaration not found'
           s = s.replace(needle, needle + ins, 1)
           open(p, 'w').write(s)
 
-          # 2. Raise UEPL_MAX in chainboot.py from 64MiB to 128MiB
+          # 2. Raise UEPL_MAX in chainboot.py from 64MiB to 192MiB and default dest to 0xC0000000
           cp = 'loader/chainboot.py'
           cs = open(cp).read()
           assert 'UEPL_MAX = 0x4000000' in cs, 'UEPL_MAX not found in chainboot.py'
-          cs = cs.replace('UEPL_MAX = 0x4000000', 'UEPL_MAX = 0x8000000', 1)
+          cs = cs.replace('UEPL_MAX = 0x4000000', 'UEPL_MAX = 0xC000000', 1)
+          cs = cs.replace('UEPL_DEST = 0x66f00000', 'UEPL_DEST = 0xc0000000', 1)
           open(cp, 'w').write(cs)
-          print('Patched mtkloader.c and chainboot.py for 128MiB UEPL successfully')
+          print('Patched mtkloader.c and chainboot.py for 192MiB UEPL @ 0xC0000000 successfully')
           PY
 
       - name: Install toolchain and build mtkloader
