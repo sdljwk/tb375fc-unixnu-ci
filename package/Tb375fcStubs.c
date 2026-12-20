@@ -98,6 +98,21 @@ HIDDEN_WEAK int native_ufs_store_readv(uint64_t lba, const void *iov, uint32_t c
 
 HIDDEN_WEAK void native_legacy_display_late_probe(void) {}
 HIDDEN_WEAK void tb375fc_aks_probe(void) {}
+
+/* Weak defaults for GopFramebuffer NativeLegacyDisplay optional GPU/DPU hooks */
+HIDDEN_WEAK void sheng_gpu_note_display_wait(void) {}
+HIDDEN_WEAK int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; return -1; }
+HIDDEN_WEAK void sheng_dpu_vblank_arm(bool enable) { (void)enable; }
+HIDDEN_WEAK uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
+HIDDEN_WEAK bool native_adreno_both_rings_fences(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) { (void)a; (void)b; (void)c; (void)d; return false; }
+HIDDEN_WEAK bool native_adreno_ring_done_lockfree(uint32_t ring_done[2], uint32_t *recovery_epoch) { (void)ring_done; (void)recovery_epoch; return false; }
+HIDDEN_WEAK bool native_dpu_ubwc_ready(void) { return false; }
+HIDDEN_WEAK void native_dpu_set_scanout_slot(unsigned slot, uint64_t physical) { (void)slot; (void)physical; }
+HIDDEN_WEAK bool native_dpu_retain_ubwc_companion(uint64_t anchor_pa, void **out_comp, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) { (void)anchor_pa; (void)out_comp; (void)a; (void)b; (void)c; (void)d; return false; }
+HIDDEN_WEAK bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa, const void *comp_desc, bool cur_active) { (void)anchor_pa; (void)comp_desc; (void)cur_active; return false; }
+HIDDEN_WEAK void sheng_display_standby_notify(bool off) { (void)off; }
+HIDDEN_WEAK void sheng_display_standby_wait_awake(void) {}
+HIDDEN_WEAK void native_adreno_scanout_released(void) {}
 HIDDEN_WEAK void tb375fc_backlight_probe(void) {}
 HIDDEN_WEAK void tb375fc_buttons_probe(void) {}
 HIDDEN_WEAK void tb375fc_mali_probe(void) {}

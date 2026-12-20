@@ -268,12 +268,6 @@ extern "C" void native_legacy_power_transition(bool);
 extern "C" IOReturn native_legacy_relbufinfo_notify_dispatch(void *,uint32_t,uint64_t,uint64_t);
 extern "C" bool native_legacy_pages_uncached(const uint64_t *,unsigned);
 extern "C" void native_legacy_clean_direct_descriptor(class IOMemoryDescriptor *,uint64_t,uint64_t);
-struct NativeAdrenoSurfaceFenceInfo {{uint32_t global_submitted,global_retired,ring_done[2],surf_target[2],recovery_epoch,detail_state,flags;}};
-extern "C" bool native_adreno_surface_fence(uint64_t,uint64_t,uint64_t,NativeAdrenoSurfaceFenceInfo *) __attribute__((weak_import));
-extern "C" void native_adreno_register_display_wake(void (*)(void *),void *) __attribute__((weak_import));
-extern "C" void native_adreno_arm_display_watch(uint32_t,uint32_t,uint32_t,bool) __attribute__((weak_import));
-extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
-extern "C" void native_adreno_display_fence_wait(void) __attribute__((weak_import));
 '''
     for slot, base in renames:
         header += f'#define {base} {abi["names"][base][0]}\n'
@@ -380,6 +374,8 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         '        return rc;\n'
         '    }\n'
         '    void create_default_fb_surface() override {native_legacy_parent_create_default_surface(this);}\n'
+        '    IOReturn swap_submit(IOMFBSwapRec *r,IOUserClient *c,uint32_t *id) override {return native_legacy_parent_swap_submit(this,r,c,id);}\n'
+        '    IOReturn getDigitalModeBlock(task_t,uint32_t,uint32_t,const uint64_t *,uint32_t,uint8_t *,size_t) const override {return kIOReturnUnsupported;}\n'
     )
     text = text.replace(anchor, forwarders + anchor, 1)
 
