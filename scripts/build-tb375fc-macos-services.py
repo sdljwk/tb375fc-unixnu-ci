@@ -70,7 +70,7 @@ def main():
     archive = out / "libTb375fcMacosServices.a"
     archive.unlink(missing_ok=True)
 
-    generate_eth_slots(device / "scripts/net-ether-26C5035r.json", out / "Tb710fuEthernetSlots.h")
+    generate_eth_slots(device / "scripts/net-ether-26C5035r.json", out / "Tb375fcEthernetSlots.h")
 
     xnu_inc = [tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
     eth_inc = [out, device / "package/macos-eth", *xnu_inc]
