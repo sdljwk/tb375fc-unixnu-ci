@@ -1,0 +1,42 @@
+name: TB375FC macOS 27.3 bootshim
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootshim:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Check out UniXNU apfs_boot_util.c
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: f6d2ecbb5efb16acddbdfba6dba3b93abda0a144
+          path: framework
+          persist-credentials: false
+
+      - name: Compile and ad-hoc sign arm64e apfs_boot_util
+        run: |
+          mkdir -p out
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          xcrun --sdk macosx clang -arch arm64e -mmacosx-version-min=15.0 -O2 -Wall -Wextra \
+            -isysroot "$SDK" \
+            framework/scripts/macos-boot-shims/apfs_boot_util.c \
+            -o out/apfs_boot_util
+          codesign -f -s - --identifier com.unixnu.apfs_boot_util out/apfs_boot_util
+          codesign -dvvv out/apfs_boot_util 2>&1 | tee out/codesign.txt
+          CDHASH=$(codesign -dvvv out/apfs_boot_util 2>&1 | awk -F= '/^CDHash=/{print $2}')
+          echo "CDHash=$CDHASH"
+          test -n "$CDHASH"
+          printf '%s\n' "$CDHASH" > out/cdhash.txt
+
+      - name: Upload apfs_boot_util artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos27-bootshim-${{ github.run_id }}
+          path: out/
+          retention-days: 7
