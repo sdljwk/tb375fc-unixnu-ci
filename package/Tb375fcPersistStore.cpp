@@ -26,8 +26,8 @@ extern volatile uint64_t native_data_persist_syncs;
 }
 
 namespace {
-constexpr uint32_t kPersistFirstLba      = 20852736u; /* 128 GB sdc83 iPadOS 27 32 GiB Data window start */
-constexpr uint32_t kPersistCeilExcl      = 29250000u; /* Hard ceiling strictly inside sdc83 (<= 31,170,551) */
+constexpr uint32_t kPersistFirstLba      = 21260288u; /* 128 GB sdc83 macOS 27.3 32 GiB Data window start (after OS+SystemOS+AppOS) */
+constexpr uint32_t kPersistCeilExcl      = 29660000u; /* Hard ceiling strictly inside sdc83 (<= 31,170,551) */
 constexpr uint32_t kPersistMaxBlocks     = kPersistCeilExcl - kPersistFirstLba; /* 8,397,264 blocks = 32.033 GiB */
 constexpr uint32_t kUserdataFirstLba     = 2803712u;
 constexpr uint32_t kUserdataLastLba      = 16987135u; /* 128 GB TB375FC sdc80 Android userdata (strictly below sdc83) */
