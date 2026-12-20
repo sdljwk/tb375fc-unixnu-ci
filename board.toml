@@ -22,13 +22,8 @@ defconfig = "bootstrap_defconfig"
 # (ArmCpu requires it), the platform/CPU components and the kernel libpthread. No device display yet.
 archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform",
             "component:ArmCpu", "build-libpthread-kernel.py",
-            # the RELEASE comparison kernel XnuPrelink reads (last, as in UniXNU-sheng)
-            # framework rule for a selected component with a recipe; its libRamBlock.a is not linked
-            # (build-tb375fc-storage.py compiles NativeRamBlock.cpp with late class registration).
             "component:RamBlock",
-            "build-tb375fc-stubs.py", "build-tb375fc-storage.py",
-            "build-tb375fc-desktop-drivers.py",
-            "build-fileset-release-reference.py --tree . --lto"]
+            "build-tb375fc-stubs.py", "build-tb375fc-storage.py"]
 config_fragments = ["arch:configs/common.config", "soc:configs/mt6897.config", "os:configs/macos.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
 

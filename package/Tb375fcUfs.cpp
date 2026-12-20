@@ -32,12 +32,12 @@ extern "C" void tb375fc_storage_disk_init(void) __asm__("__GLOBAL__sub_I_Tb375fc
 extern "C" void tb375fc_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
 extern "C" const OSMetaClass *tb375fc_storage_parent(void);
 extern "C" void native_source_storage_start(void);
-extern "C" void tb375fc_aks_probe(void);
-extern "C" void tb375fc_mali_probe(void);
-extern "C" void native_legacy_display_late_probe(void);
-extern "C" void tb375fc_backlight_probe(void);
-extern "C" void tb375fc_touch_probe(void);
-extern "C" void tb375fc_buttons_probe(void);
+extern "C" void tb375fc_aks_probe(void) __attribute__((weak_import));
+extern "C" void tb375fc_mali_probe(void) __attribute__((weak_import));
+extern "C" void native_legacy_display_late_probe(void) __attribute__((weak_import));
+extern "C" void tb375fc_backlight_probe(void) __attribute__((weak_import));
+extern "C" void tb375fc_touch_probe(void) __attribute__((weak_import));
+extern "C" void tb375fc_buttons_probe(void) __attribute__((weak_import));
 
 static const OSMetaClass *storageParent;
 
@@ -301,11 +301,11 @@ static void desktop_late_probe_thread(void *, wait_result_t)
         IOLog("Tb375fcDesktop: IOSurfaceRoot ready=%d\n", surf != nullptr);
         OSSafeReleaseNULL(surf);
     }
-    native_legacy_display_late_probe();
-    tb375fc_mali_probe();
-    tb375fc_backlight_probe();
-    tb375fc_touch_probe();
-    tb375fc_buttons_probe();
+    if (&native_legacy_display_late_probe) native_legacy_display_late_probe();
+    if (&tb375fc_mali_probe) tb375fc_mali_probe();
+    if (&tb375fc_backlight_probe) tb375fc_backlight_probe();
+    if (&tb375fc_touch_probe) tb375fc_touch_probe();
+    if (&tb375fc_buttons_probe) tb375fc_buttons_probe();
 }
 
 extern "C" void native_source_storage_start(void)
@@ -361,6 +361,7 @@ extern "C" void native_source_storage_start(void)
     static const struct { const char *lba, *count, *uuid, *role; bool required; } windows[] = {
         {"tbroot_lba", "tbroot_blocks", "tbroot_uuid", "root", true},
         {"tbsys_lba", "tbsys_blocks", "tbsys_uuid", "SystemOS", false},
+        {"tbapp_lba", "tbapp_blocks", "tbapp_uuid", "AppOS", false},
     };
     for (const auto &w : windows) {
         uint32_t lba = 0, count = 0;
@@ -379,7 +380,7 @@ extern "C" void native_source_storage_start(void)
         IOLog("Tb375fcUfs: %s window published through original IOStorageFamily\n", w.role);
     }
     start_data_disk(provider);
-    tb375fc_aks_probe();
+    if (&tb375fc_aks_probe) tb375fc_aks_probe();
     /* Start display, backlight, touch, and buttons asynchronously AFTER IOKitBSDInit()
      * publishes IOBSD & IOSurfaceRoot. Calling native_legacy_display_late_probe()
      * synchronously inside native_source_storage_start() blocks bsd_init() before
