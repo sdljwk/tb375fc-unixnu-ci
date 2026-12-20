@@ -8,7 +8,7 @@ schema_version = 2
 name = "tb375fc"
 soc = "MT6897"
 soc_source = "mt6897"
-os_profile = "ipados-27.0.1-24A446"
+os_profile = "macos-27.3-26C5035r"
 description = "Lenovo TB375FC (MT6897 / MT8792)"
 kit = "tb375fc"
 
@@ -29,7 +29,7 @@ archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "com
             "build-tb375fc-stubs.py", "build-tb375fc-storage.py",
             "build-tb375fc-desktop-drivers.py",
             "build-fileset-release-reference.py --tree . --lto"]
-config_fragments = ["arch:configs/common.config", "soc:configs/mt6897.config", "os:configs/ipados.config"]
+config_fragments = ["arch:configs/common.config", "soc:configs/mt6897.config", "os:configs/macos.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
 
 [device_tree]
