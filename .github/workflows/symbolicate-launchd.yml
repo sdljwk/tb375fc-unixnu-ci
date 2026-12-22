@@ -18,7 +18,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq fuse3 libfuse3-dev libbz2-dev cmake g++ zlib1g-dev libattr1-dev libicu-dev
+          sudo apt-get install -y -qq fuse3 libfuse3-dev libbz2-dev cmake g++ zlib1g-dev libattr1-dev libicu-dev llvm
           gh release download -R blacktop/ipsw -p 'ipsw_*_linux_x86_64.tar.gz' -O /tmp/ipsw.tar.gz
           sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
           git clone --depth 1 --recursive https://github.com/sgan81/apfs-fuse.git /tmp/apfs-fuse
@@ -43,17 +43,17 @@ jobs:
           DSC=$(find "$RUNNER_TEMP/mnt" -name "dyld_shared_cache_arm64e" | head -n 1)
           echo "DSC=$DSC"
 
-          python3 - "$DSC" <<'PY'
-          import subprocess, sys
-          dsc = sys.argv[1]
-          print("=== DISASSEMBLY OF CRASH SITES ===")
-          for tag, unslid in [
-              ("#1 libsystem_c", 0x1806215c8),
-              ("#2 Foundation", 0x1816f2f28),
-              ("#3 Foundation", 0x1816f1348),
-              ("#6 Foundation", 0x1817312dc),
-          ]:
-              print(f"\n--- {tag} around {hex(unslid)} ---")
-              res = subprocess.run(["ipsw", "dyld", "disass", "--cache", "/tmp/dsc.a2s", "--vaddr", hex(unslid - 0x60), "--count", "40", dsc], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-              print(res.stdout[:4000])
-          PY
+          mkdir -p /tmp/dylibs
+          ipsw dyld extract "$DSC" Foundation --output /tmp/dylibs
+          ipsw dyld extract "$DSC" libsystem_c.dylib --output /tmp/dylibs
+          ls -lh /tmp/dylibs
+          echo "=== #1 libsystem_c around 0x1806215c8 ==="
+          llvm-objdump -d --macho --start-address=0x180621540 --stop-address=0x180621600 /tmp/dylibs/libsystem_c.dylib
+          echo "=== #2 Foundation around 0x1816f2f28 ==="
+          llvm-objdump -d --macho --start-address=0x1816f2ea0 --stop-address=0x1816f2f50 /tmp/dylibs/Foundation
+          echo "=== #3 Foundation around 0x1816f1348 ==="
+          llvm-objdump -d --macho --start-address=0x1816f12b0 --stop-address=0x1816f1370 /tmp/dylibs/Foundation
+          echo "=== #6 Foundation around 0x1817312dc ==="
+          llvm-objdump -d --macho --start-address=0x181731250 --stop-address=0x181731310 /tmp/dylibs/Foundation
+          echo "=== Strings near #2/#3/#6 ==="
+          ipsw dyld disass --image Foundation --vaddr 0x1816f2ec0 --count 30 --no-cache "$DSC" || true
