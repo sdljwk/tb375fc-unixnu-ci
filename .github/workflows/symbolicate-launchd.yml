@@ -9,80 +9,51 @@ on:
 
 jobs:
   symbolicate:
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      FRAMEWORK_REVISION: f6d2ecbb5efb16acddbdfba6dba3b93abda0a144
-      DEFCONFIG: bootstrap_defconfig
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: device
-          persist-credentials: false
-
-      - uses: actions/checkout@v4
-        with:
-          repository: UniXNU/UniXNU
-          ref: ${{ env.FRAMEWORK_REVISION }}
-          path: framework
-          persist-credentials: false
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install ipsw
-        run: brew install blacktop/tap/ipsw
-
-      - name: Fetch & mount 26C5035r OS and symbolicate crash stack
-        working-directory: framework
+      - name: Install ipsw and libfsapfs-utils
         run: |
-          git apply ../device/patches/framework/prepare-xnu-source.patch || true
-          ./unixnu defconfig "$DEFCONFIG" -D ../device
-          ./unixnu ipsw fetch OS
-          python3 - "$RUNNER_TEMP/os-image-path" <<'PY'
-          import sys
-          from pathlib import Path
-          sys.path.insert(0, 'scripts')
-          from unixnu.ipsw import decrypt_aea
-          aea = next(Path('out/ipsw/26C5035r').glob('*.dmg.aea'), None)
-          if aea is None:
-              raise SystemExit('OS AEA not fetched')
-          Path(sys.argv[1]).write_text(str(Path(decrypt_aea(aea)).resolve()))
-          PY
-          image=$(cat "$RUNNER_TEMP/os-image-path")
-          mkdir -p "$RUNNER_TEMP/mnt"
-          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mnt" "$image"
-          DSC="$RUNNER_TEMP/mnt/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e"
-          if [ ! -f "$DSC" ]; then
-            DSC=$(find "$RUNNER_TEMP/mnt" -name "dyld_shared_cache_arm64e" 2>/dev/null | head -n 1 || true)
-          fi
-          if [ -z "$DSC" ] || [ ! -f "$DSC" ]; then
-            echo "DSC not in OS dmg, fetching Cryptex1,SystemOS..."
-            ./unixnu ipsw fetch "Cryptex1,SystemOS"
-            sys_dmg=$(find out/ipsw/26C5035r -name "*.dmg" ! -path "$image" | head -n 1)
-            mkdir -p "$RUNNER_TEMP/mnt_sys"
-            hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mnt_sys" "$sys_dmg"
-            DSC=$(find "$RUNNER_TEMP/mnt_sys" -name "dyld_shared_cache_arm64e" 2>/dev/null | head -n 1)
-          fi
-          echo "DSC=$DSC"
-          LAUNCHD="$RUNNER_TEMP/mnt/sbin/launchd"
-          ls -lh "$LAUNCHD" "$DSC"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfsapfs-utils fuse3 llvm
+          URL=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -oE 'https://[^"]+linux_x86_64\.tar\.gz' | head -n 1)
+          curl -sL "$URL" | sudo tar -xz -C /usr/local/bin ipsw
+          ipsw version
 
-          echo "=== Find __pthread_kill in DSC ==="
-          PK_LINE=$(ipsw dyld symaddr "$DSC" ___pthread_kill | head -n 5)
-          echo "$PK_LINE"
-          PK_HEX=$(echo "$PK_LINE" | grep -oE '0x[0-9a-fA-F]+' | head -n 1)
-          echo "PK_HEX=$PK_HEX"
+      - name: Extract OS/SystemOS DMG via ipsw remote and symbolicate crash stack
+        run: |
+          IPSW_URL="https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/mnt_os" "$RUNNER_TEMP/mnt_sys"
+          cd "$RUNNER_TEMP/work"
 
-          # Run 1 (v2j): pc=0x19e615650
-          # Note: pc is at svc+4 inside ___pthread_kill (typically +8 from sym start)
-          python3 - "$DSC" "$PK_HEX" <<'PY'
+          echo "=== Extracting OS + SystemOS DMGs remotely ==="
+          ipsw extract --remote --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL" || true
+          ipsw extract --remote --dmg app --output "$RUNNER_TEMP/work" "$IPSW_URL" || true
+          ls -lh "$RUNNER_TEMP/work"
+
+          # Find the extracted DMGs and mount with fsapfsmount
+          for dmg in "$RUNNER_TEMP/work"/*.dmg; do
+            echo "Inspecting $dmg"
+            fsapfsinfo "$dmg" | head -n 40 || true
+          done
+          # Mount the largest DMG (OS or SystemOS)
+          BIG_DMG=$(ls -S "$RUNNER_TEMP/work"/*.dmg | head -n 1)
+          echo "Mounting $BIG_DMG"
+          sudo fsapfsmount -f 1 "$BIG_DMG" "$RUNNER_TEMP/mnt_os" || sudo fsapfsmount "$BIG_DMG" "$RUNNER_TEMP/mnt_os"
+          ls -la "$RUNNER_TEMP/mnt_os"
+          DSC=$(sudo find "$RUNNER_TEMP/mnt_os" -name "dyld_shared_cache_arm64e" 2>/dev/null | head -n 1 || true)
+          LAUNCHD=$(sudo find "$RUNNER_TEMP/mnt_os" -path "*/sbin/launchd" 2>/dev/null | head -n 1 || true)
+          echo "DSC=$DSC LAUNCHD=$LAUNCHD"
+
+          if [ -n "$DSC" ]; then
+            PK_LINE=$(sudo ipsw dyld symaddr "$DSC" ___pthread_kill | head -n 5)
+            echo "$PK_LINE"
+            PK_HEX=$(echo "$PK_LINE" | grep -oE '0x[0-9a-fA-F]+' | head -n 1)
+            sudo python3 - "$DSC" "$PK_HEX" <<'PY'
           import subprocess, sys
           dsc = sys.argv[1]
           pk_sym = int(sys.argv[2], 16)
-          # Try offsets +0, +4, +8, +12 from pk_sym to match low 12 bits 0x650
           pk_pc = None
           for delta in range(0, 0x40, 4):
               if ((pk_sym + delta) & 0xfff) == 0x650:
@@ -107,7 +78,9 @@ jobs:
               res = subprocess.run(["ipsw", "dyld", "a2s", dsc, hex(unslid)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
               print(f"{tag} ({hex(unslid)}): {res.stdout.strip()}")
           PY
+          fi
 
-          echo "=== Disassemble /sbin/launchd around page offset 0x260 ==="
-          otool -tv "$LAUNCHD" | grep -B 12 -A 3 "260[[:space:]]" | head -n 90 || true
-          hdiutil detach "$RUNNER_TEMP/mnt" || true
+          if [ -n "$LAUNCHD" ]; then
+            echo "=== Disassemble /sbin/launchd around page offset 0x260 ==="
+            sudo llvm-objdump -d --macho "$LAUNCHD" | grep -B 12 -A 3 "260:" | head -n 90 || true
+          fi
