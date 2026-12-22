@@ -7,6 +7,7 @@
  * linking emits zero LC_DYLD_CHAINED_FIXUPS imports (required by XnuPrelink).
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define HIDDEN_WEAK __attribute__((weak, visibility("hidden")))
