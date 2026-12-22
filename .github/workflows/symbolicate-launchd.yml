@@ -2,6 +2,10 @@ name: Symbolicate launchd 26C5035r crash stack
 
 on:
   workflow_dispatch:
+  push:
+    branches: [macos27]
+    paths:
+      - ".github/workflows/symbolicate-launchd.yml"
 
 jobs:
   symbolicate:
