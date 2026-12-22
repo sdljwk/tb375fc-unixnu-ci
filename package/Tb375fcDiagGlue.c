@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <mach/mach_types.h>
 #include <kern/thread.h>
+#include <arm/thread.h>
+#include <arm/machine_routines.h>
 #include "Tb375fcDiag.h"
 
 extern void IOSleep(unsigned milliseconds);
@@ -186,24 +188,36 @@ tb375fc_glue_process(int pid, const char *name, const char *stage)
 	tb375fc_diag_putc('\n');
 }
 
-#define L1_RING_N 16u
+#define L1_RING_N 64u
 struct l1_sys_rec {
+	void *th;
 	uint16_t code;
 	int16_t err;
 	char detail[64];
 };
 static struct l1_sys_rec l1_ring[L1_RING_N];
 static uint32_t l1_ring_idx;
+static volatile uint32_t l1_frozen;
+
+static void
+put_hex(uint64_t v);
 
 void
 tb375fc_glue_exit(int pid, const char *name, int rv, unsigned ns, uint64_t code)
 {
 	if (pid == 1) {
+		__atomic_store_n(&l1_frozen, 1, __ATOMIC_RELAXED);
+		void *me = (void *)current_thread();
 		uint32_t end = __atomic_load_n(&l1_ring_idx, __ATOMIC_RELAXED);
 		uint32_t start = end > L1_RING_N ? end - L1_RING_N : 0;
-		put_str("[l1-tail] last syscalls before launchd exit:\n");
+		put_str("[l1-tail] same-thread syscalls:\n");
+		uint32_t shown = 0;
 		for (uint32_t i = start; i < end; i++) {
 			struct l1_sys_rec *r = &l1_ring[i % L1_RING_N];
+			if (r->th != me) {
+				continue;
+			}
+			shown++;
 			put_str("[l1] #");
 			put_dec((int64_t)r->code);
 			put_str(" err=");
@@ -213,6 +227,35 @@ tb375fc_glue_exit(int pid, const char *name, int rv, unsigned ns, uint64_t code)
 				put_str(r->detail);
 			}
 			tb375fc_diag_putc('\n');
+		}
+		if (shown == 0) {
+			put_str("[l1] (no same-thread syscalls in ring)\n");
+		}
+		arm_saved_state_t *ss = find_user_regs(current_thread());
+		if (ss) {
+			put_str("[l1-reg] pc=");
+			put_hex(get_saved_state_pc(ss));
+			put_str(" lr=");
+			put_hex(get_saved_state_lr(ss));
+			put_str(" fp=");
+			put_hex(get_saved_state_fp(ss));
+			tb375fc_diag_putc('\n');
+			uint64_t fp = get_saved_state_fp(ss);
+			for (int f = 0; f < 8 && fp != 0 && (fp & 7) == 0; f++) {
+				uint64_t frame[2];
+				if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
+					break;
+				}
+				put_str("[l1-bt] #");
+				put_dec(f);
+				put_str(" ");
+				put_hex(frame[1] & 0x00007fffffffffffULL);
+				tb375fc_diag_putc('\n');
+				if (frame[0] <= fp) {
+					break;
+				}
+				fp = frame[0];
+			}
 		}
 	}
 	put_str("[exit] ");
@@ -360,8 +403,30 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 		trace_sysctl(pid, name, code, args);
 	}
 	if (phase == 0) {
-		if (pid == 1 && args) {
+		if (pid == 1 && args && !__atomic_load_n(&l1_frozen, __ATOMIC_RELAXED)) {
+			if (code == 37 || code == 328 || code == 520 || code == 521) {
+				__atomic_store_n(&l1_frozen, 1, __ATOMIC_RELAXED);
+				put_str("[l1-kill] code=");
+				put_dec((int64_t)code);
+				put_str(" a0=");
+				put_hex(args[0]);
+				put_str(" a1=");
+				put_hex(args[1]);
+				put_str(" a2=");
+				put_hex(args[2]);
+				if (code == 521 && args[4]) {
+					char rstr[80];
+					vm_size_t done = 0;
+					if (copyinstr(args[4], rstr, sizeof(rstr), &done) == 0 || done) {
+						rstr[sizeof(rstr) - 1] = 0;
+						put_str(" reason=");
+						put_str(rstr);
+					}
+				}
+				tb375fc_diag_putc('\n');
+			}
 			uint32_t slot = __atomic_fetch_add(&l1_ring_idx, 1, __ATOMIC_RELAXED) % L1_RING_N;
+			l1_ring[slot].th = (void *)current_thread();
 			l1_ring[slot].code = (uint16_t)code;
 			l1_ring[slot].err = -1;
 			l1_ring[slot].detail[0] = 0;
@@ -391,12 +456,14 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 		}
 		return;
 	}
-	if (pid == 1) {
+	if (pid == 1 && !__atomic_load_n(&l1_frozen, __ATOMIC_RELAXED)) {
+		void *me = (void *)current_thread();
 		uint32_t cur = __atomic_load_n(&l1_ring_idx, __ATOMIC_RELAXED);
-		if (cur > 0) {
-			uint32_t slot = (cur - 1) % L1_RING_N;
-			if (l1_ring[slot].code == (uint16_t)code) {
+		for (uint32_t back = 1; back <= 4 && cur >= back; back++) {
+			uint32_t slot = (cur - back) % L1_RING_N;
+			if (l1_ring[slot].th == me && l1_ring[slot].code == (uint16_t)code && l1_ring[slot].err == -1) {
 				l1_ring[slot].err = (int16_t)err;
+				break;
 			}
 		}
 	}
