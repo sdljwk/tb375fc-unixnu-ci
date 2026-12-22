@@ -35,7 +35,7 @@ jobs:
           ipsw fw aea "$AEA" --output "$RUNNER_TEMP/work"
           BIG_DMG=$(find "$RUNNER_TEMP/work" -name "*.dmg" -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
           echo "Extracting dyld_shared_cache_arm64e* from $BIG_DMG with 7z..."
-          7z x -y -o"$RUNNER_TEMP/ext" "$BIG_DMG" '*dyld_shared_cache_arm64e*'
+          7z x -y -r -o"$RUNNER_TEMP/ext" "$BIG_DMG" '*dyld_shared_cache_arm64e*'
           find "$RUNNER_TEMP/ext" -maxdepth 6 -ls
           DSC=$(find "$RUNNER_TEMP/ext" -name "dyld_shared_cache_arm64e" | head -n 1)
           echo "DSC=$DSC"
