@@ -404,6 +404,20 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 	}
 	if (phase == 0) {
 		if (pid == 1 && args && !__atomic_load_n(&l1_frozen, __ATOMIC_RELAXED)) {
+			if (code == 4 || code == 397) {
+				if ((args[0] == 1 || args[0] == 2) && args[1] && args[2] > 0) {
+					char wbuf[120];
+					size_t n = args[2] < sizeof(wbuf) - 1 ? (size_t)args[2] : sizeof(wbuf) - 1;
+					if (copyin(args[1], wbuf, n) == 0) {
+						wbuf[n] = 0;
+						put_str("[l1-w] ");
+						put_str(wbuf);
+						if (n == 0 || wbuf[n - 1] != '\n') {
+							tb375fc_diag_putc('\n');
+						}
+					}
+				}
+			}
 			if (code == 37 || code == 328 || code == 520 || code == 521) {
 				__atomic_store_n(&l1_frozen, 1, __ATOMIC_RELAXED);
 				put_str("[l1-kill] code=");
@@ -436,7 +450,15 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 			} else if (code == 244 || code == 463 || code == 466 || code == 470) {
 				str_addr = args[1];
 			}
-			if (str_addr) {
+			if (code == 202 && args[1] == 2 && args[4] && args[5] > 0) {
+				int mib2[2];
+				if (copyin(args[0], mib2, sizeof(mib2)) == 0 && mib2[0] == 0 && mib2[1] == 3) {
+					size_t sl = args[5] < sizeof(l1_ring[slot].detail) - 1 ? (size_t)args[5] : sizeof(l1_ring[slot].detail) - 1;
+					if (copyin(args[4], l1_ring[slot].detail, sl) == 0) {
+						l1_ring[slot].detail[sl] = 0;
+					}
+				}
+			} else if (str_addr) {
 				vm_size_t done = 0;
 				if (copyinstr(str_addr, l1_ring[slot].detail, sizeof(l1_ring[slot].detail), &done) == 0 || done) {
 					l1_ring[slot].detail[sizeof(l1_ring[slot].detail) - 1] = 0;
@@ -463,6 +485,13 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 			uint32_t slot = (cur - back) % L1_RING_N;
 			if (l1_ring[slot].th == me && l1_ring[slot].code == (uint16_t)code && l1_ring[slot].err == -1) {
 				l1_ring[slot].err = (int16_t)err;
+				if ((code == 202 || code == 274) && err != 0 && l1_ring[slot].detail[0]) {
+					put_str("[l1-sc-err] ");
+					put_str(l1_ring[slot].detail);
+					put_str(" err=");
+					put_dec(err);
+					tb375fc_diag_putc('\n');
+				}
 				break;
 			}
 		}
