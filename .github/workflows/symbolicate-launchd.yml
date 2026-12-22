@@ -12,7 +12,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     env:
-      FRAMEWORK_REVISION: 2d8ccca9329199c62f8c7a37e5a85ba90c510a2c
+      FRAMEWORK_REVISION: f6d2ecbb5efb16acddbdfba6dba3b93abda0a144
       DEFCONFIG: bootstrap_defconfig
 
     steps:
