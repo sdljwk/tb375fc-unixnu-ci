@@ -14,11 +14,13 @@ jobs:
 
     steps:
       - name: Install ipsw and libfsapfs-utils
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libfsapfs-utils fuse3 llvm
-          URL=$(curl -s https://api.github.com/repos/blacktop/ipsw/releases/latest | grep -oE 'https://[^"]+linux_x86_64\.tar\.gz' | head -n 1)
-          curl -sL "$URL" | sudo tar -xz -C /usr/local/bin ipsw
+          gh release download -R blacktop/ipsw -p '*linux_x86_64.tar.gz' -O /tmp/ipsw.tar.gz
+          sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
       - name: Extract OS/SystemOS DMG via ipsw remote and symbolicate crash stack
