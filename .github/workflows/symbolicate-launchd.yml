@@ -29,20 +29,37 @@ jobs:
           mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/mnt_os" "$RUNNER_TEMP/mnt_sys"
           cd "$RUNNER_TEMP/work"
 
-          echo "=== Extracting OS + SystemOS DMGs remotely ==="
-          ipsw extract --remote --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL" || true
-          ipsw extract --remote --dmg app --output "$RUNNER_TEMP/work" "$IPSW_URL" || true
-          ls -lh "$RUNNER_TEMP/work"
+          echo "=== Extracting SystemOS DMG remotely (contains dyld_shared_cache_arm64e) ==="
+          ipsw extract --remote --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL"
+          find "$RUNNER_TEMP/work" -maxdepth 3 -ls
 
-          # Find the extracted DMGs and mount with fsapfsmount
-          for dmg in "$RUNNER_TEMP/work"/*.dmg; do
-            echo "Inspecting $dmg"
-            fsapfsinfo "$dmg" | head -n 40 || true
-          done
-          # Mount the largest DMG (OS or SystemOS)
-          BIG_DMG=$(ls -S "$RUNNER_TEMP/work"/*.dmg | head -n 1)
-          echo "Mounting $BIG_DMG"
-          sudo fsapfsmount -f 1 "$BIG_DMG" "$RUNNER_TEMP/mnt_os" || sudo fsapfsmount "$BIG_DMG" "$RUNNER_TEMP/mnt_os"
+          # Find the extracted DMGs and mount with fsapfsmount (handles GPT/raw APFS)
+          BIG_DMG=$(find "$RUNNER_TEMP/work" -name "*.dmg" -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
+          echo "Inspecting $BIG_DMG"
+          # Check if DMG has a GPT partition table (offset needed for fsapfsmount)
+          OFFSET=$(python3 - "$BIG_DMG" <<'PY'
+          import struct, sys
+          with open(sys.argv[1], "rb") as f:
+              b0 = f.read(4096)
+              if b0[32:36] == b"NXSB":
+                  print(0)
+                  sys.exit(0)
+              f.seek(512)
+              hdr = f.read(512)
+              if hdr[:8] == b"EFI PART":
+                  pe_lba, nent, esz = struct.unpack_from("<QII", hdr, 72)
+                  f.seek(pe_lba * 512)
+                  for _ in range(nent):
+                      ent = f.read(esz)
+                      if ent[:16] != b"\x00"*16:
+                          start_lba = struct.unpack_from("<Q", ent, 32)[0]
+                          print(start_lba * 512)
+                          sys.exit(0)
+          print(0)
+          PY
+          )
+          echo "APFS offset=$OFFSET"
+          sudo fsapfsmount -o "$OFFSET" -f 1 "$BIG_DMG" "$RUNNER_TEMP/mnt_os" || sudo fsapfsmount -o "$OFFSET" "$BIG_DMG" "$RUNNER_TEMP/mnt_os"
           ls -la "$RUNNER_TEMP/mnt_os"
           DSC=$(sudo find "$RUNNER_TEMP/mnt_os" -name "dyld_shared_cache_arm64e" 2>/dev/null | head -n 1 || true)
           LAUNCHD=$(sudo find "$RUNNER_TEMP/mnt_os" -path "*/sbin/launchd" 2>/dev/null | head -n 1 || true)
