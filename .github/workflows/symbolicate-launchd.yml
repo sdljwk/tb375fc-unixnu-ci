@@ -73,4 +73,14 @@ jobs:
               unslid = va - slide
               res = subprocess.run(["ipsw", "dyld", "a2s", dsc, hex(unslid)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
               print(f"{tag} ({hex(unslid)}): {res.stdout.strip()}")
+          print("\n=== DISASSEMBLY OF CRASH SITES ===")
+          for tag, unslid in [
+              ("#1 libsystem_c", 0x1806215c8),
+              ("#2 Foundation", 0x1816f2f28),
+              ("#3 Foundation", 0x1816f1348),
+              ("#6 Foundation", 0x1817312dc),
+          ]:
+              print(f"\n--- {tag} around {hex(unslid)} ---")
+              res = subprocess.run(["ipsw", "dyld", "disass", "--vaddr", hex(unslid - 0x40), "--count", "30", dsc], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              print(res.stdout[:3000])
           PY
