@@ -233,13 +233,26 @@ tb375fc_glue_exit(int pid, const char *name, int rv, unsigned ns, uint64_t code)
 		}
 		arm_saved_state_t *ss = find_user_regs(current_thread());
 		if (ss) {
+			uint64_t upc = get_saved_state_pc(ss);
 			put_str("[l1-reg] pc=");
-			put_hex(get_saved_state_pc(ss));
+			put_hex(upc);
 			put_str(" lr=");
 			put_hex(get_saved_state_lr(ss));
 			put_str(" fp=");
 			put_hex(get_saved_state_fp(ss));
 			tb375fc_diag_putc('\n');
+			/* 26C5035r libsystem_c _abort_report_np stores crash msg ptr at gCRAnnotations.message = pc + 0x6abaab78 */
+			uint64_t cr_ptr = 0;
+			if (copyin((user_addr_t)(upc + 0x6abaab78ULL), &cr_ptr, sizeof(cr_ptr)) == 0 && cr_ptr > 0x10000ULL) {
+				char crmsg[192];
+				vm_size_t done = 0;
+				if (copyinstr((user_addr_t)cr_ptr, crmsg, sizeof(crmsg), &done) == 0 || done) {
+					crmsg[sizeof(crmsg) - 1] = 0;
+					put_str("[l1-CR] ");
+					put_str(crmsg);
+					tb375fc_diag_putc('\n');
+				}
+			}
 			uint64_t fp = get_saved_state_fp(ss);
 			for (int f = 0; f < 8 && fp != 0 && (fp & 7) == 0; f++) {
 				uint64_t frame[2];
