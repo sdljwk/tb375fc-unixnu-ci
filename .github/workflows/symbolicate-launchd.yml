@@ -9,8 +9,8 @@ on:
 
 jobs:
   symbolicate:
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: macos-15
+    timeout-minutes: 30
     env:
       FRAMEWORK_REVISION: 2d8ccca9329199c62f8c7a37e5a85ba90c510a2c
       DEFCONFIG: bootstrap_defconfig
