@@ -123,3 +123,24 @@ HIDDEN_WEAK void tb375fc_backlight_probe(void) {}
 HIDDEN_WEAK void tb375fc_buttons_probe(void) {}
 HIDDEN_WEAK void tb375fc_mali_probe(void) {}
 HIDDEN_WEAK void tb375fc_touch_probe(void) {}
+
+/* AppleKeyStoreState (NativeKeyStoreEvents.cpp) board callbacks for macOS 27.3. */
+void native_keyevents_open_refused(void) {}
+bool native_aks_state_enabled(void) { return true; }
+uint32_t native_aks_lock_state(void) { return 4u; } /* bit 2: unlocked since boot */
+int native_aks_per_user_not_found(void) { return 1; }
+int native_aks_soft_screen_lock(void) { return 3; }
+void native_aks_call(uint32_t selector, int32_t result) { (void)selector; (void)result; }
+void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) {
+    (void)selector; (void)scalar_in_count; (void)scalar_in0; (void)result;
+}
+void native_aks_opened(void) {}
+size_t native_aks_device_id(uint8_t *out, size_t capacity) {
+    static const uint8_t kId[16] = {
+        0x54, 0x42, 0x33, 0x37, 0x35, 0x46, 0x43, 0x00,
+        0x4d, 0x54, 0x36, 0x38, 0x39, 0x37, 0x27, 0x03
+    };
+    size_t n = capacity < sizeof(kId) ? capacity : sizeof(kId);
+    for (size_t i = 0; i < n; i++) out[i] = kId[i];
+    return n;
+}
