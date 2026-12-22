@@ -30,7 +30,7 @@ jobs:
           cd "$RUNNER_TEMP/work"
 
           echo "=== Extracting SystemOS DMG remotely (contains dyld_shared_cache_arm64e) ==="
-          ipsw extract --remote --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL"
+          ipsw extract --remote --device Mac17,11 --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL"
           find "$RUNNER_TEMP/work" -maxdepth 3 -ls
 
           # Find the extracted DMGs and mount with fsapfsmount (handles GPT/raw APFS)
