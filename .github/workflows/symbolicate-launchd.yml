@@ -13,20 +13,24 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Install ipsw and 7zip
+      - name: Install ipsw and apfs-fuse
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq 7zip llvm
+          sudo apt-get install -y -qq fuse3 libfuse3-dev libbz2-dev cmake g++ zlib1g-dev libattr1-dev
           gh release download -R blacktop/ipsw -p 'ipsw_*_linux_x86_64.tar.gz' -O /tmp/ipsw.tar.gz
           sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
+          git clone --depth 1 --recursive https://github.com/sgan81/apfs-fuse.git /tmp/apfs-fuse
+          cmake -S /tmp/apfs-fuse -B /tmp/apfs-fuse/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/apfs-fuse/build -j
+          sudo cp /tmp/apfs-fuse/build/apfs-fuse /usr/local/bin/
           ipsw version
 
       - name: Extract SystemOS DMG via ipsw remote and symbolicate crash stack
         run: |
           IPSW_URL="https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
-          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/ext"
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/mnt"
           cd "$RUNNER_TEMP/work"
 
           echo "=== Extracting SystemOS DMG remotely ==="
@@ -34,10 +38,9 @@ jobs:
           AEA=$(find "$RUNNER_TEMP/work" -name "*.dmg.aea" | head -n 1)
           ipsw fw aea "$AEA" --output "$RUNNER_TEMP/work"
           BIG_DMG=$(find "$RUNNER_TEMP/work" -name "*.dmg" -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
-          echo "Extracting dyld_shared_cache_arm64e* from $BIG_DMG with 7z..."
-          7z x -y -r -o"$RUNNER_TEMP/ext" "$BIG_DMG" '*dyld_shared_cache_arm64e*'
-          find "$RUNNER_TEMP/ext" -maxdepth 6 -ls
-          DSC=$(find "$RUNNER_TEMP/ext" -name "dyld_shared_cache_arm64e" | head -n 1)
+          echo "Mounting $BIG_DMG via apfs-fuse..."
+          apfs-fuse "$BIG_DMG" "$RUNNER_TEMP/mnt"
+          DSC=$(find "$RUNNER_TEMP/mnt" -name "dyld_shared_cache_arm64e" | head -n 1)
           echo "DSC=$DSC"
 
           PK_LINE=$(ipsw dyld symaddr "$DSC" ___pthread_kill | head -n 5)
