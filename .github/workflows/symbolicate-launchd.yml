@@ -31,6 +31,9 @@ jobs:
 
           echo "=== Extracting SystemOS DMG remotely (contains dyld_shared_cache_arm64e) ==="
           ipsw extract --remote --device Mac17,11 --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL"
+          AEA=$(find "$RUNNER_TEMP/work" -name "*.dmg.aea" | head -n 1)
+          echo "Decrypting AEA: $AEA"
+          ipsw fw aea "$AEA" --output "$RUNNER_TEMP/work"
           find "$RUNNER_TEMP/work" -maxdepth 3 -ls
 
           # Find the extracted DMGs and mount with fsapfsmount (handles GPT/raw APFS)
