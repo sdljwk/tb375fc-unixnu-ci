@@ -43,37 +43,10 @@ jobs:
           DSC=$(find "$RUNNER_TEMP/mnt" -name "dyld_shared_cache_arm64e" | head -n 1)
           echo "DSC=$DSC"
 
-          PK_LINE=$(ipsw dyld symaddr "$DSC" ___pthread_kill | head -n 5)
-          echo "$PK_LINE"
-          PK_HEX=$(echo "$PK_LINE" | grep -oE '0x[0-9a-fA-F]+' | head -n 1)
-          python3 - "$DSC" "$PK_HEX" <<'PY'
+          python3 - "$DSC" <<'PY'
           import subprocess, sys
           dsc = sys.argv[1]
-          pk_sym = int(sys.argv[2], 16)
-          pk_pc = None
-          for delta in range(0, 0x40, 4):
-              if ((pk_sym + delta) & 0xfff) == 0x650:
-                  pk_pc = pk_sym + delta
-                  break
-          print(f"Matched __pthread_kill pc={hex(pk_pc)} (sym={hex(pk_sym)} + {hex(pk_pc - pk_sym)})")
-          slide = 0x19e615650 - pk_pc
-          print(f"Computed DSC slide = {hex(slide)}")
-          addrs = [
-              ("pc", 0x19e615650),
-              ("lr", 0x19e651960),
-              ("#0", 0x19e6e54ac),
-              ("#1", 0x19e6e55c8),
-              ("#2", 0x19f7b6f28),
-              ("#3", 0x19f7b5348),
-              ("#4", 0x1a36735a0),
-              ("#5", 0x1a365c624),
-              ("#6", 0x19f7f52dc),
-          ]
-          for tag, va in addrs:
-              unslid = va - slide
-              res = subprocess.run(["ipsw", "dyld", "a2s", dsc, hex(unslid)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-              print(f"{tag} ({hex(unslid)}): {res.stdout.strip()}")
-          print("\n=== DISASSEMBLY OF CRASH SITES ===")
+          print("=== DISASSEMBLY OF CRASH SITES ===")
           for tag, unslid in [
               ("#1 libsystem_c", 0x1806215c8),
               ("#2 Foundation", 0x1816f2f28),
@@ -81,6 +54,6 @@ jobs:
               ("#6 Foundation", 0x1817312dc),
           ]:
               print(f"\n--- {tag} around {hex(unslid)} ---")
-              res = subprocess.run(["ipsw", "dyld", "disass", "--vaddr", hex(unslid - 0x40), "--count", "30", dsc], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-              print(res.stdout[:3000])
+              res = subprocess.run(["ipsw", "dyld", "disass", "--cache", "/tmp/dsc.a2s", "--vaddr", hex(unslid - 0x60), "--count", "40", dsc], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              print(res.stdout[:4000])
           PY
