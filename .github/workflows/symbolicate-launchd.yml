@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libfsapfs-utils fuse3 llvm
-          gh release download -R blacktop/ipsw -p '*linux_x86_64.tar.gz' -O /tmp/ipsw.tar.gz
+          gh release download -R blacktop/ipsw -p 'ipsw_*_linux_x86_64.tar.gz' -O /tmp/ipsw.tar.gz
           sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
