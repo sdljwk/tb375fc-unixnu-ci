@@ -29,11 +29,11 @@ static void __attribute__((noreturn)) tb375fc_macos_desktop_thread(void *param _
     if (tb375fc_ethernet_probe) {
         tb375fc_ethernet_probe();
     }
-    if (native_tb710fu_gop_display_start) {
-        native_tb710fu_gop_display_start();
-    }
     if (tb375fc_touch_probe) {
         tb375fc_touch_probe();
+    }
+    if (native_tb710fu_gop_display_start) {
+        native_tb710fu_gop_display_start();
     }
 
     printf("TB375FC macOS Desktop: driver bootstrap complete\n");

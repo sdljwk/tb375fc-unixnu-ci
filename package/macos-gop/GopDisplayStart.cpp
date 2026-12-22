@@ -528,7 +528,7 @@ static void attach_gop_device_tree(IOService *provider)
  * registration rather than proceeding without a surface root. */
 static bool wait_for_surface_root(void)
 {
-    const unsigned attempts = 6;   /* 6 x (5 s match + 1 s pause) ~= 35 s max */
+    const unsigned attempts = 60;  /* 60 x (5 s match + 1 s pause) ~= 360 s max (macOS cold boot > 65 s) */
     for (unsigned attempt = 1; attempt <= attempts; attempt++) {
         /* Idempotent once the kext is loaded; re-requested each attempt so a
          * load issued before kextd was up is retried too. */
