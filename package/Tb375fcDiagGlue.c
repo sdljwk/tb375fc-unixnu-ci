@@ -186,11 +186,11 @@ tb375fc_glue_process(int pid, const char *name, const char *stage)
 	tb375fc_diag_putc('\n');
 }
 
-#define L1_RING_N 24u
+#define L1_RING_N 16u
 struct l1_sys_rec {
 	uint16_t code;
 	int16_t err;
-	char detail[48];
+	char detail[64];
 };
 static struct l1_sys_rec l1_ring[L1_RING_N];
 static uint32_t l1_ring_idx;
@@ -366,7 +366,7 @@ tb375fc_glue_syscall(int pid, const char *name, unsigned code, int err, int phas
 			l1_ring[slot].err = -1;
 			l1_ring[slot].detail[0] = 0;
 			uint64_t str_addr = 0;
-			if (code == 5 || code == 33 || code == 274 || code == 338 || code == 340 || code == 398) {
+			if (code == 5 || code == 33 || code == 274 || code == 338 || code == 340 || code == 381 || code == 398 || code == 441) {
 				str_addr = args[0];
 			} else if (code == 244 || code == 463 || code == 466 || code == 470) {
 				str_addr = args[1];
