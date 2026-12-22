@@ -13,66 +13,37 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Install ipsw and libfsapfs-utils
+      - name: Install ipsw and 7zip
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libfsapfs-utils fuse3 llvm
+          sudo apt-get install -y -qq 7zip llvm
           gh release download -R blacktop/ipsw -p 'ipsw_*_linux_x86_64.tar.gz' -O /tmp/ipsw.tar.gz
           sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
-      - name: Extract OS/SystemOS DMG via ipsw remote and symbolicate crash stack
+      - name: Extract SystemOS DMG via ipsw remote and symbolicate crash stack
         run: |
           IPSW_URL="https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
-          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/mnt_os" "$RUNNER_TEMP/mnt_sys"
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/ext"
           cd "$RUNNER_TEMP/work"
 
-          echo "=== Extracting SystemOS DMG remotely (contains dyld_shared_cache_arm64e) ==="
+          echo "=== Extracting SystemOS DMG remotely ==="
           ipsw extract --remote --device Mac17,11 --dmg sys --output "$RUNNER_TEMP/work" "$IPSW_URL"
           AEA=$(find "$RUNNER_TEMP/work" -name "*.dmg.aea" | head -n 1)
-          echo "Decrypting AEA: $AEA"
           ipsw fw aea "$AEA" --output "$RUNNER_TEMP/work"
-          find "$RUNNER_TEMP/work" -maxdepth 3 -ls
-
-          # Find the extracted DMGs and mount with fsapfsmount (handles GPT/raw APFS)
           BIG_DMG=$(find "$RUNNER_TEMP/work" -name "*.dmg" -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
-          echo "Inspecting $BIG_DMG"
-          # Check if DMG has a GPT partition table (offset needed for fsapfsmount)
-          OFFSET=$(python3 - "$BIG_DMG" <<'PY'
-          import struct, sys
-          with open(sys.argv[1], "rb") as f:
-              b0 = f.read(4096)
-              if b0[32:36] == b"NXSB":
-                  print(0)
-                  sys.exit(0)
-              f.seek(512)
-              hdr = f.read(512)
-              if hdr[:8] == b"EFI PART":
-                  pe_lba, nent, esz = struct.unpack_from("<QII", hdr, 72)
-                  f.seek(pe_lba * 512)
-                  for _ in range(nent):
-                      ent = f.read(esz)
-                      if ent[:16] != b"\x00"*16:
-                          start_lba = struct.unpack_from("<Q", ent, 32)[0]
-                          print(start_lba * 512)
-                          sys.exit(0)
-          print(0)
-          PY
-          )
-          echo "APFS offset=$OFFSET"
-          sudo fsapfsmount -o "$OFFSET" -f 1 "$BIG_DMG" "$RUNNER_TEMP/mnt_os" || sudo fsapfsmount -o "$OFFSET" "$BIG_DMG" "$RUNNER_TEMP/mnt_os"
-          ls -la "$RUNNER_TEMP/mnt_os"
-          DSC=$(sudo find "$RUNNER_TEMP/mnt_os" -name "dyld_shared_cache_arm64e" 2>/dev/null | head -n 1 || true)
-          LAUNCHD=$(sudo find "$RUNNER_TEMP/mnt_os" -path "*/sbin/launchd" 2>/dev/null | head -n 1 || true)
-          echo "DSC=$DSC LAUNCHD=$LAUNCHD"
+          echo "Extracting dyld_shared_cache_arm64e* from $BIG_DMG with 7zz..."
+          7zz x -y -o"$RUNNER_TEMP/ext" "$BIG_DMG" '*dyld_shared_cache_arm64e*'
+          find "$RUNNER_TEMP/ext" -maxdepth 6 -ls
+          DSC=$(find "$RUNNER_TEMP/ext" -name "dyld_shared_cache_arm64e" | head -n 1)
+          echo "DSC=$DSC"
 
-          if [ -n "$DSC" ]; then
-            PK_LINE=$(sudo ipsw dyld symaddr "$DSC" ___pthread_kill | head -n 5)
-            echo "$PK_LINE"
-            PK_HEX=$(echo "$PK_LINE" | grep -oE '0x[0-9a-fA-F]+' | head -n 1)
-            sudo python3 - "$DSC" "$PK_HEX" <<'PY'
+          PK_LINE=$(ipsw dyld symaddr "$DSC" ___pthread_kill | head -n 5)
+          echo "$PK_LINE"
+          PK_HEX=$(echo "$PK_LINE" | grep -oE '0x[0-9a-fA-F]+' | head -n 1)
+          python3 - "$DSC" "$PK_HEX" <<'PY'
           import subprocess, sys
           dsc = sys.argv[1]
           pk_sym = int(sys.argv[2], 16)
@@ -100,9 +71,3 @@ jobs:
               res = subprocess.run(["ipsw", "dyld", "a2s", dsc, hex(unslid)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
               print(f"{tag} ({hex(unslid)}): {res.stdout.strip()}")
           PY
-          fi
-
-          if [ -n "$LAUNCHD" ]; then
-            echo "=== Disassemble /sbin/launchd around page offset 0x260 ==="
-            sudo llvm-objdump -d --macho "$LAUNCHD" | grep -B 12 -A 3 "260:" | head -n 90 || true
-          fi
