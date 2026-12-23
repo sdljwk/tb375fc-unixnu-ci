@@ -110,7 +110,7 @@ def main():
     mali_late = out / "Tb375fcMaliDriver.late.o"
     gop_mod.defer_constructor(mali_o, mali_late, "__GLOBAL__sub_I_Tb375fcMaliDriver.cpp")
     objs.append(mali_late)
-    for cppname in ("Tb375fcVdec.cpp", "Tb375fcMaliProbeGlue.cpp", "Tb375fcAgxAccelMacos.cpp"):
+    for cppname in ("Tb375fcMaliProbeGlue.cpp", "Tb375fcAgxAccelMacos.cpp"):
         co = out / (Path(cppname).stem + ".o")
         compile_one(build_mod, cxx_rec, device / "package/mali-m5" / cppname, co, mali_inc)
         objs.append(co)
