@@ -101,6 +101,7 @@ HIDDEN_WEAK void native_legacy_display_late_probe(void) {}
 HIDDEN_WEAK void tb375fc_aks_probe(void) {}
 
 /* Weak defaults for GopFramebuffer NativeLegacyDisplay optional GPU/DPU hooks */
+HIDDEN_WEAK uint32_t tb375fc_get_orient_state(void) { return 0u; }
 HIDDEN_WEAK void sheng_gpu_note_display_wait(void) {}
 HIDDEN_WEAK int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; return -1; }
 HIDDEN_WEAK void sheng_dpu_vblank_arm(bool enable) { (void)enable; }

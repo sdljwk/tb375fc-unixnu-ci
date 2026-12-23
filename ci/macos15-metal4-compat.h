@@ -1,0 +1,22 @@
+#pragma once
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#ifndef __MAC_26_0
+typedef NS_ENUM(NSInteger, MTLBufferSparseTier) {
+    MTLBufferSparseTierNone = 0,
+};
+typedef NS_ENUM(NSInteger, MTLTextureSparseTier) {
+    MTLTextureSparseTierNone = 0,
+};
+typedef NS_ENUM(NSUInteger, MTLForwardProgressUsage) {
+    MTLForwardProgressUsageNone = 0,
+};
+@interface MTLFunctionReflection : NSObject
+@property (readonly) NSArray<id<MTLBinding>> *bindings;
+@end
+#endif
+
+static inline void nativeMaliLogLine(const char *msg) { (void)msg; }
+#endif

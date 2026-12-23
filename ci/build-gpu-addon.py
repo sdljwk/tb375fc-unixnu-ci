@@ -336,8 +336,15 @@ def main():
         f"-I{nm_dir / 'vdec'}",
         f"-I{args.upstream / 'drivers/gpu'}",
     ]
+    v2_src = nm_dir / "objc/NativeMaliMetalV2.mm"
+    if is_macos:
+        compat_h = Path(__file__).resolve().parent / "macos15-metal4-compat.h"
+        common_objc_flags.extend(["-include", str(compat_h)])
+        v2_patched = obj_dir / "NativeMaliMetalV2_macos.mm"
+        v2_patched.write_text(v2_src.read_text().replace("pso.reflection;", "[(id)pso reflection];"))
+        v2_src = v2_patched
     v2_o = obj_dir / "NativeMaliMetalV2.o"
-    run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "objc/NativeMaliMetalV2.mm", "-o", v2_o])
+    run([*common_objc_flags, "-x", "objective-c++", "-c", v2_src, "-o", v2_o])
     objc_objs = [v2_o]
     if not is_macos:
         tune_o = obj_dir / "Tb375fcIos27Tunings.o"
