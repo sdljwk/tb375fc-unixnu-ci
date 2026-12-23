@@ -79,17 +79,17 @@ jobs:
           git -C mesa-src fetch --depth 1 origin "$MESA_REVISION"
           git -C mesa-src checkout -q FETCH_HEAD
 
-      - name: Cache Mesa ios27 build and Rust target
+      - name: Cache Mesa macOS build and Rust target
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            work/mesa-ios27-build
+            work/mesa-macos-build
             work/rust-target
-          key: tb375fc-nativemali-v1-${{ env.MESA_REVISION }}-${{ hashFiles('upstream/drivers/ipados27-nativemali/Cargo.lock', 'upstream/userspace/panvk-darwin/mesa-panvk-darwin.patch') }}
+          key: tb375fc-nativemali-macos-v1-${{ env.MESA_REVISION }}-${{ hashFiles('upstream/drivers/ipados27-nativemali/Cargo.lock', 'upstream/userspace/panvk-darwin/mesa-panvk-darwin.patch') }}
           restore-keys: |
-            tb375fc-nativemali-v1-${{ env.MESA_REVISION }}-
+            tb375fc-nativemali-macos-v1-${{ env.MESA_REVISION }}-
 
-      - name: Build Pure NativeMetal-on-Mali-G615 NativeAdrenoMetal.bundle
+      - name: Build Pure NativeMetal-on-Mali-G615 NativeAdrenoMetal.bundle (macOS arm64e)
         run: |
           export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/llvm/bin:$PATH"
           python3 device/ci/build-gpu-addon.py \
@@ -97,7 +97,8 @@ jobs:
             --framework framework \
             --mesa-src mesa-src \
             --work work \
-            --out out-bundle
+            --out out-bundle \
+            --platform macos
 
       - name: Package NativeAdrenoMetal.bundle tarball
         run: |

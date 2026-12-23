@@ -13,6 +13,7 @@
 extern "C" void native_tb710fu_gop_display_start(void) __attribute__((weak_import));
 extern "C" void tb375fc_ethernet_probe(void) __attribute__((weak_import));
 extern "C" void tb375fc_touch_probe(void) __attribute__((weak_import));
+extern "C" void tb375fc_mali_probe(void) __attribute__((weak_import));
 
 namespace {
 
@@ -24,16 +25,19 @@ static void __attribute__((noreturn)) tb375fc_macos_desktop_thread(void *param _
         IOSleep(50);
     }
 
-    printf("TB375FC macOS Desktop: starting display, en0, and touch drivers\n");
+    printf("TB375FC macOS Desktop: starting en0, display, touch, and Mali GPU drivers\n");
 
     if (tb375fc_ethernet_probe) {
         tb375fc_ethernet_probe();
     }
+    if (native_tb710fu_gop_display_start) {
+        native_tb710fu_gop_display_start();
+    }
     if (tb375fc_touch_probe) {
         tb375fc_touch_probe();
     }
-    if (native_tb710fu_gop_display_start) {
-        native_tb710fu_gop_display_start();
+    if (tb375fc_mali_probe) {
+        tb375fc_mali_probe();
     }
 
     printf("TB375FC macOS Desktop: driver bootstrap complete\n");

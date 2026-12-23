@@ -76,7 +76,7 @@ def read(cmd):
     return subprocess.check_output([str(c) for c in cmd], text=True).strip()
 
 
-def build_mesa_ios27(mesa_src: Path, panvk_dir: Path, mesa_build: Path, sdk: str, clang: str, clangxx: str, ar: str, strip: str):
+def build_mesa(mesa_src: Path, panvk_dir: Path, mesa_build: Path, sdk: str, clang: str, clangxx: str, ar: str, strip: str, target_triple: str):
     if all((mesa_build / t).is_file() for t in MESA_TARGETS):
         print("[1/5] Mesa Panfrost Valhall v11 static libs cached — skipping Meson/Ninja!", flush=True)
         return
@@ -105,8 +105,8 @@ def build_mesa_ios27(mesa_src: Path, panvk_dir: Path, mesa_build: Path, sdk: str
         sp.write_text("#!/bin/sh\nexit 0\n")
         sp.chmod(sp.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    flags = ["-target", "arm64e-apple-ios27.0", "-isysroot", sdk, "-fstack-protector-strong", "-DPANTHOR_DARWIN=1"]
-    cross = mesa_build.parent / "mesa-ios27-arm64e.cross"
+    flags = ["-target", target_triple, "-isysroot", sdk, "-fstack-protector-strong", "-DPANTHOR_DARWIN=1"]
+    cross = mesa_build.parent / f"mesa-{target_triple}.cross"
     cross.write_text(
         "[binaries]\n"
         f"c = {clang!r}\n"
@@ -169,7 +169,7 @@ def build_mesa_ios27(mesa_src: Path, panvk_dir: Path, mesa_build: Path, sdk: str
     print("[1/5] Built all 16 Mesa Panfrost Valhall v11 static libs!", flush=True)
 
 
-def build_air_to_valhall(nm_dir: Path, mesa_src: Path, mesa_build: Path, out_dir: Path, sdk: str, clangxx: str, ar: str) -> Path:
+def build_air_to_valhall(nm_dir: Path, mesa_src: Path, mesa_build: Path, out_dir: Path, sdk: str, clangxx: str, ar: str, target_triple: str) -> Path:
     air_dir = nm_dir / "air-to-valhall"
     obj_dir = out_dir / "air-objs"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -184,7 +184,7 @@ def build_air_to_valhall(nm_dir: Path, mesa_src: Path, mesa_build: Path, out_dir
         mesa_build / "src/util/format",
     ]
     cxxflags = [
-        "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        "-target", target_triple, "-isysroot", sdk,
         "-std=c++20", "-O2", "-DNDEBUG", "-fstack-protector-strong",
         "-DNM_AIR_HAS_MESA=1", *MESA_ABI_DEFINES,
         "-Wno-unused-parameter", "-Wno-missing-field-initializers",
@@ -206,7 +206,7 @@ def build_air_to_valhall(nm_dir: Path, mesa_src: Path, mesa_build: Path, out_dir
     return lib_a
 
 
-def build_csf_mali_v11(nm_dir: Path, mesa_src: Path, mesa_build: Path, panvk_dir: Path, out_dir: Path, sdk: str, clang: str, ar: str) -> Path:
+def build_csf_mali_v11(nm_dir: Path, mesa_src: Path, mesa_build: Path, panvk_dir: Path, out_dir: Path, sdk: str, clang: str, ar: str, target_triple: str) -> Path:
     csf_dir = nm_dir / "csf-mali-v11"
     obj_dir = out_dir / "csf-objs"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -223,7 +223,7 @@ def build_csf_mali_v11(nm_dir: Path, mesa_src: Path, mesa_build: Path, panvk_dir
         mesa_build / "src/util/format",
     ]
     cflags = [
-        "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        "-target", target_triple, "-isysroot", sdk,
         "-std=gnu11", "-O2", "-DNDEBUG", "-DPAN_ARCH=11", *MESA_ABI_DEFINES,
         "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
         "-Wno-unused-function", "-Wno-padded",
@@ -240,21 +240,22 @@ def build_csf_mali_v11(nm_dir: Path, mesa_src: Path, mesa_build: Path, panvk_dir
     return lib_a
 
 
-def build_rust_ffi(nm_dir: Path, target_dir: Path, sdk: str) -> Path:
+def build_rust_ffi(nm_dir: Path, target_dir: Path, sdk: str, platform: str) -> Path:
     env = os.environ.copy()
     env["RUSTC_BOOTSTRAP"] = "1"
     env["IPHONEOS_DEPLOYMENT_TARGET"] = "27.0"
-    env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+    env["MACOSX_DEPLOYMENT_TARGET"] = "15.0" if platform == "macos" else "14.0"
     env["SDKROOT"] = sdk
+    rust_triple = "arm64e-apple-darwin" if platform == "macos" else "arm64e-apple-ios"
     run([
         "cargo", "-Z", "build-std=std,panic_unwind",
         "build", "--release",
         "--manifest-path", nm_dir / "Cargo.toml",
         "-p", "native-metal-mali-ffi",
-        "--target", "arm64e-apple-ios",
+        "--target", rust_triple,
         "--target-dir", target_dir,
     ], env=env)
-    lib_a = target_dir / "arm64e-apple-ios/release/libnative_metal_mali_ffi.a"
+    lib_a = target_dir / f"{rust_triple}/release/libnative_metal_mali_ffi.a"
     assert lib_a.is_file(), f"Missing {lib_a}"
     print(f"[4/5] Built {lib_a.name} ({lib_a.stat().st_size:,} B)", flush=True)
     return lib_a
@@ -267,6 +268,7 @@ def main():
     ap.add_argument("--mesa-src", required=True, type=Path, help="Mesa 85fda3b36405 checkout")
     ap.add_argument("--work", required=True, type=Path, help="Build working directory")
     ap.add_argument("--out", required=True, type=Path, help="Output directory for NativeAdrenoMetal.bundle + trust.json")
+    ap.add_argument("--platform", choices=("ios", "macos"), default="ios", help="Target platform (ios or macos)")
     args = ap.parse_args()
     args.upstream = args.upstream.resolve()
     args.framework = args.framework.resolve()
@@ -274,26 +276,30 @@ def main():
     args.work = args.work.resolve()
     args.out = args.out.resolve()
 
-    sdk = read(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"])
-    clang = read(["xcrun", "--sdk", "iphoneos", "--find", "clang"])
-    clangxx = read(["xcrun", "--sdk", "iphoneos", "--find", "clang++"])
-    ar = read(["xcrun", "--sdk", "iphoneos", "--find", "ar"])
-    strip = read(["xcrun", "--sdk", "iphoneos", "--find", "strip"])
+    is_macos = args.platform == "macos"
+    sdk_name = "macosx" if is_macos else "iphoneos"
+    target_triple = "arm64e-apple-macos15.0" if is_macos else "arm64e-apple-ios27.0"
+
+    sdk = read(["xcrun", "--sdk", sdk_name, "--show-sdk-path"])
+    clang = read(["xcrun", "--sdk", sdk_name, "--find", "clang"])
+    clangxx = read(["xcrun", "--sdk", sdk_name, "--find", "clang++"])
+    ar = read(["xcrun", "--sdk", sdk_name, "--find", "ar"])
+    strip = read(["xcrun", "--sdk", sdk_name, "--find", "strip"])
     objcopy = shutil.which("llvm-objcopy") or "/opt/homebrew/opt/llvm/bin/llvm-objcopy"
     assert Path(objcopy).is_file(), f"llvm-objcopy not found: {objcopy}"
 
     nm_dir = args.upstream / "drivers/ipados27-nativemali"
     panvk_dir = args.upstream / "userspace/panvk-darwin"
-    mesa_build = args.work / "mesa-ios27-build"
+    mesa_build = args.work / ("mesa-macos-build" if is_macos else "mesa-ios27-build")
     rust_target = args.work / "rust-target"
     obj_dir = args.work / "bundle-objs"
     obj_dir.mkdir(parents=True, exist_ok=True)
 
     # 1..4: Mesa, air-to-valhall, csf-mali-v11, Rust FFI
-    build_mesa_ios27(args.mesa_src, panvk_dir, mesa_build, sdk, clang, clangxx, ar, strip)
-    air_a = build_air_to_valhall(nm_dir, args.mesa_src, mesa_build, args.work, sdk, clangxx, ar)
-    csf_a = build_csf_mali_v11(nm_dir, args.mesa_src, mesa_build, panvk_dir, args.work, sdk, clang, ar)
-    rust_a = build_rust_ffi(nm_dir, rust_target, sdk)
+    build_mesa(args.mesa_src, panvk_dir, mesa_build, sdk, clang, clangxx, ar, strip, target_triple)
+    air_a = build_air_to_valhall(nm_dir, args.mesa_src, mesa_build, args.work, sdk, clangxx, ar, target_triple)
+    csf_a = build_csf_mali_v11(nm_dir, args.mesa_src, mesa_build, panvk_dir, args.work, sdk, clang, ar, target_triple)
+    rust_a = build_rust_ffi(nm_dir, rust_target, sdk, args.platform)
 
     # 5. PAC-rename Rust staticlib callback symbols + link bundle
     pac_renames = {
@@ -310,7 +316,7 @@ def main():
 
     boundary_o = obj_dir / "RustPacBoundary.o"
     run([
-        clang, "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        clang, "-target", target_triple, "-isysroot", sdk,
         "-O2", "-g", "-std=c11", "-fstack-protector-strong",
         f"-I{args.mesa_src / 'include'}",
         "-c", args.framework / "drivers/AdrenoMetal/bridge/RustPacBoundary.c",
@@ -318,11 +324,11 @@ def main():
     ])
 
     common_objc_flags = [
-        clangxx, "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        clangxx, "-target", target_triple, "-isysroot", sdk,
         "-O2", "-DNDEBUG", "-std=gnu++20", "-fobjc-arc", "-fstack-protector-strong",
         "-Wno-deprecated-declarations", "-Wno-unused-parameter",
         "-Wno-unused-function", "-Wno-missing-field-initializers",
-        '-DNATIVE_METAL_BUILD_ID="tb375fc-ipados27-nativemetal-mali-v11-ci"',
+        f'-DNATIVE_METAL_BUILD_ID="tb375fc-{"macos27" if is_macos else "ipados27"}-nativemetal-mali-v11-ci"',
         f"-I{nm_dir / 'objc'}",
         f"-I{nm_dir / 'schema/include'}",
         f"-I{nm_dir / 'air-to-valhall/include'}",
@@ -331,23 +337,34 @@ def main():
         f"-I{args.upstream / 'drivers/gpu'}",
     ]
     v2_o = obj_dir / "NativeMaliMetalV2.o"
-    tune_o = obj_dir / "Tb375fcIos27Tunings.o"
-    vt_o = obj_dir / "Tb375fcVideoToolbox.o"
     run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "objc/NativeMaliMetalV2.mm", "-o", v2_o])
-    run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "objc/Tb375fcIos27Tunings.mm", "-o", tune_o])
-    run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "vdec/Tb375fcVideoToolbox.mm", "-o", vt_o])
+    objc_objs = [v2_o]
+    if not is_macos:
+        tune_o = obj_dir / "Tb375fcIos27Tunings.o"
+        vt_o = obj_dir / "Tb375fcVideoToolbox.o"
+        run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "objc/Tb375fcIos27Tunings.mm", "-o", tune_o])
+        run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "vdec/Tb375fcVideoToolbox.mm", "-o", vt_o])
+        objc_objs.extend([tune_o, vt_o])
 
     args.out.mkdir(parents=True, exist_ok=True)
     bundle = args.out / "NativeAdrenoMetal.bundle"
     if bundle.exists():
         shutil.rmtree(bundle)
-    bundle.mkdir(parents=True)
-    exe = bundle / "NativeAdrenoMetal"
+    if is_macos:
+        (bundle / "Contents/MacOS").mkdir(parents=True)
+        exe = bundle / "Contents/MacOS/NativeAdrenoMetal"
+        plist_path = bundle / "Contents/Info.plist"
+        meta_path = bundle / "Contents/gpu-build.json"
+    else:
+        bundle.mkdir(parents=True)
+        exe = bundle / "NativeAdrenoMetal"
+        plist_path = bundle / "Info.plist"
+        meta_path = bundle / "gpu-build.json"
     link_map = obj_dir / "NativeAdrenoMetal.map"
 
     run([
-        clangxx, "-target", "arm64e-apple-ios27.0", "-isysroot", sdk, "-bundle",
-        v2_o, tune_o, vt_o, boundary_o,
+        clangxx, "-target", target_triple, "-isysroot", sdk, "-bundle",
+        *objc_objs, boundary_o,
         pac_rust_a, csf_a, air_a,
         *[mesa_build / t for t in MESA_TARGETS],
         f"-Wl,-map,{link_map}", "-Wl,-dead_strip",
@@ -361,23 +378,28 @@ def main():
     run([strip, "-x", exe])
     run([sys.executable, Path(__file__).resolve().parent / "macho-self-bind-weak-imports.py", exe])
 
-    (bundle / "gpu-build.json").write_text(json.dumps({
-        "target": "ipados-27.0.1-24A446",
+    meta_path.write_text(json.dumps({
+        "target": "macos-27.3-26C5035r" if is_macos else "ipados-27.0.1-24A446",
         "runtime": "nativemetal-v2-mali-g615-v11",
         "compiler": "air-to-valhall-mesa-nir-85fda3b3",
         "emitter": "csf-mali-v11-direct",
         "vulkan": False,
         "m2v": False,
     }, indent=2) + "\n")
-    (bundle / "Info.plist").write_bytes(plistlib.dumps(dict(
+    plist_path.write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier="org.blu-sharky.NativeAdrenoMetal",
         CFBundleExecutable="NativeAdrenoMetal",
         CFBundlePackageType="BNDL",
         CFBundleVersion="1",
         CFBundleShortVersionString="1",
         NSPrincipalClass="NativeAdrenoMetalDevice",
-        MinimumOSVersion="27.0",
-        CFBundleSupportedPlatforms=["iPhoneOS"],
+        **({
+            "LSMinimumSystemVersion": "15.0",
+            "CFBundleSupportedPlatforms": ["MacOSX"],
+        } if is_macos else {
+            "MinimumOSVersion": "27.0",
+            "CFBundleSupportedPlatforms": ["iPhoneOS"],
+        }),
     ), fmt=plistlib.FMT_XML))
 
     run([
@@ -392,18 +414,22 @@ def main():
     cdhash = re.search(r"^CDHash=([a-f0-9]{40})$", detail, re.M)[1]
     assert re.search(r"^Page size=4096$", detail, re.M), detail
 
-    # Strict Mach-O ABI verification (arm64e, PLATFORM_IOS, zero macOS/Vulkan/LLVM dylibs)
+    # Strict Mach-O ABI verification (arm64e, expected platform, zero Vulkan/LLVM dylibs)
     hdr = exe.read_bytes()[:16]
     magic = int.from_bytes(hdr[0:4], "little")
     cputype = int.from_bytes(hdr[4:8], "little")
     subtype = int.from_bytes(hdr[8:12], "little") & 0xFFFFFF
     assert (magic, cputype, subtype) == (0xFEEDFACF, 0x100000C, 2), f"Not arm64e: {exe}"
     ol = read(["otool", "-l", exe])
-    assert re.search(r"cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform 2\b", ol), "Not PLATFORM_IOS"
+    expected_plat = r"platform (?:1|MACOS)\b" if is_macos else r"platform (?:2|IOS)\b"
+    assert re.search(rf"cmd LC_BUILD_VERSION\s+cmdsize \d+\s+{expected_plat}", ol), f"Wrong platform:\n{ol[:1200]}"
     oL = read(["otool", "-L", exe])
-    for bad in ("CoreFoundation.framework/Versions/", "Foundation.framework/Versions/",
-                "Metal.framework/Versions/", "IOSurface.framework/Versions/",
-                "AppKit.framework", "IOGPU.framework", "libvulkan", "libLLVM"):
+    bad_libs = ("AppKit.framework", "IOGPU.framework", "libvulkan", "libLLVM") if is_macos else (
+        "CoreFoundation.framework/Versions/", "Foundation.framework/Versions/",
+        "Metal.framework/Versions/", "IOSurface.framework/Versions/",
+        "AppKit.framework", "IOGPU.framework", "libvulkan", "libLLVM",
+    )
+    for bad in bad_libs:
         assert bad not in oL, f"Forbidden dependency {bad} in {exe}:\n{oL}"
 
     trust = {

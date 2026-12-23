@@ -25,15 +25,23 @@ static bool gAgxMetaRegistered = false;
 
 extern "C" bool tb375fc_mali_register_metaclasses(void) {
     if (gMaliMetaRegistered) return true;
-    OSReturn krGpu = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
-    IOLog("Tb375fcMali: OSKextLoadKextWithIdentifier(IOGPUFamily) = 0x%x\n", krGpu);
+    const OSSymbol *esSym = OSSymbol::withCString("IOAcceleratorES");
+    const OSMetaClass *esMeta = esSym ? OSMetaClass::getMetaClassWithName(esSym) : nullptr;
+    if (esSym) esSym->release();
+    OSReturn krGpu = kOSReturnSuccess;
+    if (!esMeta) {
+        krGpu = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
+        IOLog("Tb375fcMali: OSKextLoadKextWithIdentifier(IOGPUFamily) = 0x%x\n", krGpu);
+    } else {
+        IOLog("Tb375fcMali: using prelinked IOGPUFamily (IOAcceleratorES meta=%p)\n", (void *)esMeta);
+    }
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {
         IOLog("Tb375fcMali: preModLoad failed\n");
         return false;
     }
     tb375fc_mali_driver_mod_init();
-    if (krGpu == kOSReturnSuccess) {
+    if (esMeta || krGpu == kOSReturnSuccess || krGpu == kOSKextReturnStartStopError) {
         tb375fc_agx_accel_mod_init();
         gAgxMetaRegistered = true;
     }

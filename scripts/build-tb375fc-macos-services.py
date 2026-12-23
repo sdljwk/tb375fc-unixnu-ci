@@ -77,6 +77,8 @@ def main():
     pwr_inc = [device / "package/macos-power", *xnu_inc]
     touch_inc = [device / "package/touch-m4", device / "package", *xnu_inc]
     boot_inc = [device / "package/macos-gop", *xnu_inc]
+    mali_inc = [device / "package/mali-m5", device / "package", *xnu_inc]
+    gop_mod = load_helper("tb375fc_gop_defer", device / "scripts/build-tb375fc-macos-gop.py")
 
     objs: list[Path] = []
     # 1. Ethernet (en0)
@@ -99,7 +101,21 @@ def main():
         compile_one(build_mod, cxx_rec, device / "package/touch-m4" / cppname, co, touch_inc)
         objs.append(co)
 
-    # 4. Desktop Bootstrap (starts Display + en0 + Touch after IOResources)
+    # 4. Mali-G615 CSF GPU + VDEC + Runtime AGXAccelerator (26C5035r)
+    mali_o = out / "Tb375fcMaliDriver.o"
+    compile_one(
+        build_mod, cxx_rec, device / "package/mali-m5/Tb375fcMaliDriver.cpp", mali_o, mali_inc,
+        ["-DTb375fcMaliUserClient=AGXDeviceUserClient"],
+    )
+    mali_late = out / "Tb375fcMaliDriver.late.o"
+    gop_mod.defer_constructor(mali_o, mali_late, "__GLOBAL__sub_I_Tb375fcMaliDriver.cpp")
+    objs.append(mali_late)
+    for cppname in ("Tb375fcVdec.cpp", "Tb375fcMaliProbeGlue.cpp", "Tb375fcAgxAccelMacos.cpp"):
+        co = out / (Path(cppname).stem + ".o")
+        compile_one(build_mod, cxx_rec, device / "package/mali-m5" / cppname, co, mali_inc)
+        objs.append(co)
+
+    # 5. Desktop Bootstrap (starts en0 -> Display -> Touch + Mali GPU)
     boot_o = out / "Tb375fcMacosBootstrap.o"
     compile_one(build_mod, cxx_rec, device / "package/macos-gop/Tb375fcMacosBootstrap.cpp", boot_o, boot_inc)
     objs.append(boot_o)

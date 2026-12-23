@@ -269,6 +269,15 @@ static bool registerHidDevice(bool *stylus_ok_out) {
     }
     props->release();
     hid->setName("Tb375fcTouchHid");
+    hid->setProperty("Transport", "SPI");
+    hid->setProperty("Manufacturer", "Novatek");
+    hid->setProperty("Product", "TB375FC Touch Pointer");
+    hid->setProperty("VendorID", 0x0603ULL, 32);
+    hid->setProperty("ProductID", 0x3653ULL, 32);
+    hid->setProperty("PrimaryUsagePage", 1ULL, 32);
+    hid->setProperty("PrimaryUsage", 2ULL, 32);
+    hid->setProperty("Built-In", kOSBooleanTrue);
+    hid->setProperty("HIDDefaultBehavior", "Mouse");
 
     bool attached = hid->attach(root);
     bool started  = attached && hid->start(root);

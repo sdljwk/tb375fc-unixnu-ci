@@ -150,7 +150,18 @@ static IOReturn send_pointer_report(uint8_t buttons, uint16_t x, uint16_t y)
 extern "C" {
 
 void _GLOBAL__sub_I_Tb375fcTouchHid_cpp(void) __asm__("__GLOBAL__sub_I_Tb375fcTouchHid.cpp");
-void _GLOBAL__sub_I_Tb375fcTouchHid_cpp(void) {}
+void _GLOBAL__sub_I_Tb375fcTouchHid_cpp(void)
+{
+    if (!gTouchMeta) {
+        const OSSymbol *sym = OSSymbol::withCString("IOHIDDevice");
+        const OSMetaClass *hidMeta = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;
+        if (sym) sym->release();
+        if (hidMeta) {
+            gTouchMeta = new (gTouchMetaStorage)
+                Tb375fcTouchMetaClass("Tb375fcTouchHid", hidMeta, hidMeta->getClassSize());
+        }
+    }
+}
 
 void _GLOBAL__sub_I_Tb375fcStylusHid_cpp(void) __asm__("__GLOBAL__sub_I_Tb375fcStylusHid.cpp");
 void _GLOBAL__sub_I_Tb375fcStylusHid_cpp(void) {}
