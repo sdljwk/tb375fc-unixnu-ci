@@ -369,12 +369,20 @@ def main():
         meta_path = bundle / "gpu-build.json"
     link_map = obj_dir / "NativeAdrenoMetal.map"
 
+    extra_ld_flags = [
+        "-Wl,-U,_OBJC_CLASS_$_IOGPUMetalDevice",
+        "-Wl,-U,_OBJC_METACLASS_$_IOGPUMetalDevice",
+        "-Wl,-U,_OBJC_CLASS_$_MTLFunctionReflection",
+        "-Wl,-U,_OBJC_METACLASS_$_MTLFunctionReflection",
+    ] if is_macos else []
+
     run([
         clangxx, "-target", target_triple, "-isysroot", sdk, "-bundle",
         *objc_objs, boundary_o,
         pac_rust_a, csf_a, air_a,
         *[mesa_build / t for t in MESA_TARGETS],
         f"-Wl,-map,{link_map}", "-Wl,-dead_strip",
+        *extra_ld_flags,
         "-lz", "-lm", "-lpthread", "-lobjc",
         "-framework", "Foundation", "-framework", "Metal", "-framework", "IOSurface",
         "-framework", "IOKit", "-framework", "CoreFoundation",
