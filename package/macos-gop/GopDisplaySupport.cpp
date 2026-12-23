@@ -991,7 +991,18 @@ static uint32_t gScanoutCounter[2] = {0, 0};
 static uint32_t gScanoutCounterValid = 0;
 static uint32_t gScanoutDisabled = 1;
 static uint32_t gScanoutMisses = 0;
-extern "C" bool native_legacy_prepare_scanout(void) { return false; }
+extern "C" void tb375fc_diag_fb_yield(void) __attribute__((weak_import));
+extern "C" bool native_legacy_prepare_scanout(void) {
+    static bool console_disabled = false;
+    if (!console_disabled) {
+        console_disabled = true;
+        if (tb375fc_diag_fb_yield) {
+            tb375fc_diag_fb_yield();
+        }
+        PE_initialize_console(nullptr, kPEDisableScreen);
+    }
+    return true;
+}
 extern "C" unsigned native_legacy_scanout_hz(void) {
     uint32_t hz = 60u;
     if (PE_parse_boot_argn("disp-hz", &hz, sizeof(hz)) && hz >= 30u && hz <= 120u) return hz;
