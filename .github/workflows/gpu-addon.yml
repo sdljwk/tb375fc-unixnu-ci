@@ -14,7 +14,6 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_ENV_HINTS: 1
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   FRAMEWORK_REVISION: 5dc00d201496a1e7a72d1f5db23f041eb94ace1c
   MESA_REVISION: 85fda3b36405bcaea8bffc64aa4f2651dc90770d
 
@@ -24,7 +23,7 @@ defaults:
 
 jobs:
   build-gpu-addon:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - name: Check out device CI repository
