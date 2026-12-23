@@ -359,9 +359,10 @@ def main():
         shutil.rmtree(bundle)
     if is_macos:
         (bundle / "Contents/MacOS").mkdir(parents=True)
+        (bundle / "Contents/Resources").mkdir(parents=True)
         exe = bundle / "Contents/MacOS/NativeAdrenoMetal"
         plist_path = bundle / "Contents/Info.plist"
-        meta_path = bundle / "Contents/gpu-build.json"
+        meta_path = bundle / "Contents/Resources/gpu-build.json"
     else:
         bundle.mkdir(parents=True)
         exe = bundle / "NativeAdrenoMetal"
