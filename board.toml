@@ -107,12 +107,3 @@ home-button-type = 2
 # Bootstrap: the 27.0.1 regression policy requires native branches that only the sheng display/HID
 # components provide (IOMobileFramebufferLegacy, IOHIDDevice::handleOpen). Not on this board yet.
 regression_policy = ""
-# Exclude Apple-only MacBook/HDMI/Broadcom kexts absent on TB375FC to free __PRELINK_TEXT room for Mali-G615 driver.
-extra_args = [
-  "--root", "!com.apple.driver.AppleTopCaseDriverV2",
-  "--root", "!com.apple.UVCService",
-  "--root", "!com.apple.driver.driverkit.serial",
-  "--root", "!com.apple.iokit.IO80211Family",
-  "--root", "!com.apple.iokit.IOCECFamily",
-  "--root", "!com.apple.iokit.IOHDCPFamily",
-]
