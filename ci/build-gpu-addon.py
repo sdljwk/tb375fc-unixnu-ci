@@ -77,11 +77,8 @@ def read(cmd):
 
 
 def build_mesa(mesa_src: Path, panvk_dir: Path, mesa_build: Path, sdk: str, clang: str, clangxx: str, ar: str, strip: str, target_triple: str):
-    if all((mesa_build / t).is_file() for t in MESA_TARGETS):
-        print("[1/5] Mesa Panfrost Valhall v11 static libs cached — skipping Meson/Ninja!", flush=True)
-        return
-
-    # Copy v11.xml & darwin_shim/xf86drm.h into mesa_src if not yet present
+    # Always copy v11.xml & darwin_shim and apply mesa-panvk-darwin.patch into mesa_src
+    # (even when mesa_build static libs are restored from cache, downstream C/C++ builds include mesa_src headers!)
     v11_dst = mesa_src / "src/panfrost/genxml/v11.xml"
     if not v11_dst.is_file():
         shutil.copyfile(panvk_dir / "v11.xml", v11_dst)
@@ -90,11 +87,14 @@ def build_mesa(mesa_src: Path, panvk_dir: Path, mesa_build: Path, sdk: str, clan
     shutil.copyfile(panvk_dir / "xf86drm.h", shim_dir / "xf86drm.h")
     shutil.copyfile(panvk_dir / "panthor_darwin_shim.c", shim_dir / "panthor_darwin_shim.c")
 
-    # Apply mesa-panvk-darwin.patch once
     marker = mesa_src / ".tb375fc_patched"
     if not marker.is_file():
         run(["git", "-C", mesa_src, "apply", "--whitespace=nowarn", str(panvk_dir / "mesa-panvk-darwin.patch")])
         marker.write_text("ok\n")
+
+    if all((mesa_build / t).is_file() for t in MESA_TARGETS):
+        print("[1/5] Mesa Panfrost Valhall v11 static libs cached — skipping Meson/Ninja!", flush=True)
+        return
 
     # Stub out mesa_clc / vtn_bindgen2 / panfrost_compile so meson setup succeeds without host LLVM-CLC
     # (our 16 static compiler/lib targets never invoke them!)
