@@ -25,8 +25,8 @@ void tb375fc_agx_accel_mod_init(void) {}
 
 IOService *tb375fc_agx_accelerator_allocate(void) {
     static const char *const kCandidates[] = {
-        "IOAcceleratorES",
         "IOAccelerator",
+        "IOAcceleratorES",
         "IOGraphicsAccelerator2",
     };
     for (unsigned i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); ++i) {

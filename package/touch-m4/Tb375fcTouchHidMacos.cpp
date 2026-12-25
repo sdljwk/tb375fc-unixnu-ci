@@ -86,6 +86,7 @@ static uint64_t gAdoptedHidVtable[TB710FU_HID_VTABLE_SLOTS];
 static IOService *gTouchHidDevice = nullptr;
 static uint16_t gLastX = 1472;
 static uint16_t gLastY = 920;
+static uint16_t gPrevMask = 0;
 
 static bool is_kernel_pointer(const void *p)
 {
@@ -216,6 +217,8 @@ IOService *tb375fc_touch_hid_allocate(void)
     memcpy(dev, &signedVptr, sizeof(signedVptr));
 
     gTouchHidDevice = dev;
+    IOLog("Tb375fcTouchHidMacos: allocated & adopted %u IOHIDDevice slots (size=0x%x)\n",
+          TB710FU_HID_VTABLE_SLOTS, hidMeta->getClassSize());
     return dev;
 }
 
@@ -232,20 +235,41 @@ IOReturn tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active
         }
     }
     if (active_mask_out) *active_mask_out = mask;
+    const uint16_t prev = gPrevMask;
+    gPrevMask = mask;
     if (primary) {
         return send_pointer_report(0x01u, primary->disp_x, primary->disp_y);
     }
-    return send_pointer_report(0x00u, gLastX, gLastY);
+    if (prev != 0u) {
+        return send_pointer_report(0x00u, gLastX, gLastY);
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn tb375fc_touch_hid_release_all(void)
 {
+    gPrevMask = 0;
     return send_pointer_report(0x00u, gLastX, gLastY);
 }
 
 void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out)
 {
-    if (event_svc_found_out) *event_svc_found_out = (gTouchHidDevice != nullptr);
+    if (event_svc_found_out) *event_svc_found_out = false;
+    if (!gTouchHidDevice) return;
+    OSIterator *c_it = gTouchHidDevice->getChildIterator(gIOServicePlane);
+    if (!c_it) return;
+    while (IORegistryEntry *iface = OSDynamicCast(IORegistryEntry, c_it->getNextObject())) {
+        const char *icls = iface->getMetaClass() ? iface->getMetaClass()->getClassName() : "?";
+        OSIterator *g_it = iface->getChildIterator(gIOServicePlane);
+        if (!g_it) continue;
+        while (IORegistryEntry *esvc = OSDynamicCast(IORegistryEntry, g_it->getNextObject())) {
+            const char *ecls = esvc->getMetaClass() ? esvc->getMetaClass()->getClassName() : "?";
+            IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s\n", icls, ecls);
+            if (event_svc_found_out) *event_svc_found_out = true;
+        }
+        g_it->release();
+    }
+    c_it->release();
 }
 
 /* Stylus stubs for macOS v2 (touch pointer first) */

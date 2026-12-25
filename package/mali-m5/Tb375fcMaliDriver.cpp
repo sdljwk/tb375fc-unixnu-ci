@@ -2878,11 +2878,9 @@ IOReturn Tb375fcMaliUserClient::externalMethod(uint32_t selector, IOExternalMeth
                 __atomic_store_n(&sWsSubmitTh, curTh, __ATOMIC_RELAXED);
                 int32_t imp = 63;
                 (void)thread_policy_set(curTh, 3u, &imp, 1u);
-                int c0 = cpu_number();
-                int brc = sysctl_thread_bind_cpuid(7);
                 if (__atomic_fetch_add(&sPcoreLogs, 1u, __ATOMIC_RELAXED) < 32u) {
-                    IOLog("Tb375fcMali: [pcore] proc=%s sel=%u role=ws-submit cpu %d->7(now=%d) rc=%d\n",
-                          fProcName, selector, c0, cpu_number(), brc);
+                    IOLog("Tb375fcMali: [pcore] proc=%s sel=%u role=ws-submit prio=63 unbound(cpu=%d)\n",
+                          fProcName, selector, cpu_number());
                 }
             }
         } else if (fIsWindowServer || fIsSpringBoard) {

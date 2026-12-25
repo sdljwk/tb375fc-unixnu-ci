@@ -341,7 +341,29 @@ def main():
         compat_h = Path(__file__).resolve().parent / "macos15-metal4-compat.h"
         common_objc_flags.extend(["-include", str(compat_h)])
         v2_patched = obj_dir / "NativeMaliMetalV2_macos.mm"
-        v2_patched.write_text(v2_src.read_text().replace("pso.reflection;", "[(id)pso reflection];"))
+        v2_text = v2_src.read_text().replace("pso.reflection;", "[(id)pso reflection];")
+        mac_log_anchor = "    id deviceObj = nm_v2_make_metal_device(state);\n#if TARGET_OS_IPHONE\n    if (state->_dev) {\n"
+        assert v2_text.count(mac_log_anchor) == 1, "NativeMaliMetalV2.mm init anchor changed"
+        v2_text = v2_text.replace(
+            mac_log_anchor,
+            "    id deviceObj = nm_v2_make_metal_device(state);\n"
+            "#if !TARGET_OS_IPHONE\n"
+            "    if (state->_dev) {\n"
+            "        const char *mprog = getprogname();\n"
+            "        char bootMsg[160]{};\n"
+            "        snprintf(bootMsg, sizeof(bootMsg),\n"
+            '                 "[nm-mali-v2] init pid=%d proc=%s chip=0x%08x cores=%u coh=%u dev=%p",\n'
+            '                 (int)getpid(), mprog ? mprog : "?",\n'
+            "                 state->_devInfo.chip_id, state->_devInfo.gpu_core_count, state->_devInfo.owned_coherent,\n"
+            "                 (__bridge void *)deviceObj);\n"
+            "        nm_v2_device_debug_log(state->_dev, bootMsg);\n"
+            "    }\n"
+            "#endif\n"
+            "#if TARGET_OS_IPHONE\n"
+            "    if (state->_dev) {\n",
+            1,
+        )
+        v2_patched.write_text(v2_text)
         v2_src = v2_patched
     v2_o = obj_dir / "NativeMaliMetalV2.o"
     run([*common_objc_flags, "-x", "objective-c++", "-c", v2_src, "-o", v2_o])
@@ -370,12 +392,22 @@ def main():
         meta_path = bundle / "gpu-build.json"
     link_map = obj_dir / "NativeAdrenoMetal.map"
 
-    extra_ld_flags = [
-        "-Wl,-U,_OBJC_CLASS_$_IOGPUMetalDevice",
-        "-Wl,-U,_OBJC_METACLASS_$_IOGPUMetalDevice",
-        "-Wl,-U,_OBJC_CLASS_$_MTLFunctionReflection",
-        "-Wl,-U,_OBJC_METACLASS_$_MTLFunctionReflection",
-    ] if is_macos else []
+    if is_macos:
+        has_iogpu_sdk = (Path(sdk) / "System/Library/PrivateFrameworks/IOGPU.framework").exists()
+        extra_ld_flags = [
+            *(
+                ["-F", f"{sdk}/System/Library/PrivateFrameworks", "-framework", "IOGPU"]
+                if has_iogpu_sdk
+                else [
+                    "-Wl,-U,_OBJC_CLASS_$_IOGPUMetalDevice",
+                    "-Wl,-U,_OBJC_METACLASS_$_IOGPUMetalDevice",
+                ]
+            ),
+            "-Wl,-U,_OBJC_CLASS_$_MTLFunctionReflection",
+            "-Wl,-U,_OBJC_METACLASS_$_MTLFunctionReflection",
+        ]
+    else:
+        extra_ld_flags = []
 
     run([
         clangxx, "-target", target_triple, "-isysroot", sdk, "-bundle",
@@ -440,7 +472,7 @@ def main():
     expected_plat = r"platform (?:1|MACOS)\b" if is_macos else r"platform (?:2|IOS)\b"
     assert re.search(rf"cmd LC_BUILD_VERSION\s+cmdsize \d+\s+{expected_plat}", ol), f"Wrong platform:\n{ol[:1200]}"
     oL = read(["otool", "-L", exe])
-    bad_libs = ("AppKit.framework", "IOGPU.framework", "libvulkan", "libLLVM") if is_macos else (
+    bad_libs = ("AppKit.framework", "libvulkan", "libLLVM") if is_macos else (
         "CoreFoundation.framework/Versions/", "Foundation.framework/Versions/",
         "Metal.framework/Versions/", "IOSurface.framework/Versions/",
         "AppKit.framework", "IOGPU.framework", "libvulkan", "libLLVM",

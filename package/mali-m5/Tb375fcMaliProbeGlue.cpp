@@ -25,15 +25,20 @@ static bool gAgxMetaRegistered = false;
 
 extern "C" bool tb375fc_mali_register_metaclasses(void) {
     if (gMaliMetaRegistered) return true;
-    const OSSymbol *esSym = OSSymbol::withCString("IOAcceleratorES");
-    const OSMetaClass *esMeta = esSym ? OSMetaClass::getMetaClassWithName(esSym) : nullptr;
-    if (esSym) esSym->release();
+    const OSSymbol *accSym = OSSymbol::withCString("IOAccelerator");
+    const OSMetaClass *accMeta = accSym ? OSMetaClass::getMetaClassWithName(accSym) : nullptr;
+    if (accSym) accSym->release();
     OSReturn krGpu = kOSReturnSuccess;
-    if (!esMeta) {
-        krGpu = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
-        IOLog("Tb375fcMali: OSKextLoadKextWithIdentifier(IOGPUFamily) = 0x%x\n", krGpu);
+    if (!accMeta) {
+        krGpu = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
+        IOLog("Tb375fcMali: OSKextLoadKextWithIdentifier(IOGraphicsFamily) = 0x%x\n", krGpu);
+        OSReturn krIogpu = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
+        IOLog("Tb375fcMali: OSKextLoadKextWithIdentifier(IOGPUFamily) = 0x%x\n", krIogpu);
+        const OSSymbol *reSym = OSSymbol::withCString("IOAccelerator");
+        accMeta = reSym ? OSMetaClass::getMetaClassWithName(reSym) : nullptr;
+        if (reSym) reSym->release();
     } else {
-        IOLog("Tb375fcMali: using prelinked IOGPUFamily (IOAcceleratorES meta=%p)\n", (void *)esMeta);
+        IOLog("Tb375fcMali: using prelinked IOAccelerator (meta=%p)\n", (void *)accMeta);
     }
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {
@@ -41,7 +46,7 @@ extern "C" bool tb375fc_mali_register_metaclasses(void) {
         return false;
     }
     tb375fc_mali_driver_mod_init();
-    if (esMeta || krGpu == kOSReturnSuccess || krGpu == kOSKextReturnStartStopError) {
+    if (accMeta || krGpu == kOSReturnSuccess || krGpu == kOSKextReturnStartStopError) {
         tb375fc_agx_accel_mod_init();
         gAgxMetaRegistered = true;
     }
@@ -58,7 +63,7 @@ extern "C" void tb375fc_mali_publish_agx_accelerator(void) {
     if (!root) return;
     IOService *accel = tb375fc_agx_accelerator_allocate();
     if (!accel) return;
-    OSDictionary *props = OSDictionary::withCapacity(12);
+    OSDictionary *props = OSDictionary::withCapacity(16);
     if (!props || !accel->init(props)) {
         OSSafeReleaseNULL(props);
         accel->release();
@@ -69,19 +74,23 @@ extern "C" void tb375fc_mali_publish_agx_accelerator(void) {
     accel->setProperty("MetalPluginName", "NativeAdrenoMetal");
     accel->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
     accel->setProperty("MetalStatisticsName", "MetalStatistics");
+    accel->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
     accel->setProperty("IOGLESBundleName", "AppleMetalGLRenderer");
     accel->setProperty("IOGLESMetalBundleName", "AppleMetalGLRenderer");
     accel->setProperty("IOGLESDefaultUseMetal", kOSBooleanTrue);
+    accel->setProperty("model", "Mali-G615 MC5");
+    accel->setProperty("gpu-core-count", 5ULL, 32);
     accel->setProperty("BuiltIn", kOSBooleanTrue);
     accel->setProperty("IOAccelIndex", 0ULL, 32);
     accel->setProperty("NativeSandboxGrantAll", kOSBooleanTrue);
+    accel->setProperty("NativeSandboxGrantProcess", "*");
 
     bool attached = accel->attach(root);
     bool started = attached && accel->start(root);
     if (started) {
         accel->registerService();
         published = true;
-        IOLog("AGXAccelerator: PUBLISHED (IOAcceleratorES -> MetalPluginName=NativeAdrenoMetal IOGLESBundleName=AppleMetalGLRenderer)\n");
+        IOLog("AGXAccelerator: PUBLISHED (IOAccelerator -> MetalPluginName=NativeAdrenoMetal IOGLBundleName=AppleMetalOpenGLRenderer)\n");
     } else {
         IOLog("AGXAccelerator: attach=%d start=%d FAILED\n", attached ? 1 : 0, started ? 1 : 0);
         if (attached) accel->detach(root);

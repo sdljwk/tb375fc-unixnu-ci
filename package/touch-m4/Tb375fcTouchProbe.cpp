@@ -230,13 +230,20 @@ static void logSnapshot(const char *tag, const mt6897_hw_snapshot_t &s) {
 
 static bool registerHidDevice(bool *stylus_ok_out) {
     if (stylus_ok_out) *stylus_ok_out = false;
-    OSReturn kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
-    OSReturn kr_ed = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver");
-    IOLog("Tb375fcTouch: kext load IOHIDFamily=0x%x IOHIDEventDriver=0x%x\n", kr, kr_ed);
-    if (kr != kOSReturnSuccess) return false;
-
     const OSSymbol *psym = OSSymbol::withCStringNoCopy("IOHIDDevice");
     const OSMetaClass *parent = psym ? OSMetaClass::getMetaClassWithName(psym) : nullptr;
+    if (!parent) {
+        OSReturn kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+        IOLog("Tb375fcTouch: kext load IOHIDFamily=0x%x\n", kr);
+        if (kr != kOSReturnSuccess && kr != kOSKextReturnStartStopError) {
+            if (psym) psym->release();
+            return false;
+        }
+        parent = psym ? OSMetaClass::getMetaClassWithName(psym) : nullptr;
+    } else {
+        IOLog("Tb375fcTouch: using prelinked IOHIDDevice (meta=%p size=0x%x)\n",
+              (void *)parent, parent->getClassSize());
+    }
     if (psym) psym->release();
     if (!parent || parent->getClassSize() != 0xd0) {
         IOLog("Tb375fcTouch: parent IOHIDDevice missing or size=0x%x != 0xd0\n",
@@ -360,9 +367,7 @@ static void touchWorkerBody(void) {
     {
         int32_t imp = 60;
         (void)thread_policy_set(current_thread(), 3u, &imp, 1u);
-        int c0 = cpu_number();
-        int brc = sysctl_thread_bind_cpuid(2);
-        IOLog("Tb375fcTouch: [ecore] worker cpu %d->2(now=%d) rc=%d\n", c0, cpu_number(), brc);
+        IOLog("Tb375fcTouch: worker online cpu=%d prio=60 (unbound)\n", cpu_number());
     }
     IOLog("Tb375fcTouch: worker started stage=%u rot=%u manual_cs=%u clk26m=%u\n",
           gTouchStage, gTouchRot, (unsigned)gSpi.manual_cs, (unsigned)gSpi.use_26m_parent);
@@ -1008,8 +1013,10 @@ extern "C" void tb375fc_touch_probe(void) {
 
     uint32_t stage = 0;
     if (!PE_parse_boot_argn("touch", &stage, sizeof(stage)) || stage == 0u) {
+        IOLog("Tb375fcTouch: skipped (touch=%u)\n", stage);
         return; /* Strictly OFF unless boot-arg touch=1..4 is passed */
     }
+    IOLog("Tb375fcTouch: probe enter stage=%u\n", stage);
     gTouchStage = stage;
     (void)PE_parse_boot_argn("touch-rot", &gTouchRot, sizeof(gTouchRot));
     (void)PE_parse_boot_argn("touch-log", &gTouchLog, sizeof(gTouchLog));

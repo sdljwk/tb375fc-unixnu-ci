@@ -1,0 +1,20 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4382,11 +4382,17 @@
+ static bool
+ native_sandbox_grant(IOService * service)
+ {
++	if (service->getProperty("NativeSandboxGrantAll") == kOSBooleanTrue) {
++		return true;
++	}
+ 	OSString * list = OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess"));
+ 	char name[17] = {};
+ 	if (!list) {
+ 		return false;
+ 	}
++	if (strcmp(list->getCStringNoCopy(), "*") == 0) {
++		return true;
++	}
+ 	proc_selfname(name, sizeof(name));
+ 	for (const char * at = list->getCStringNoCopy(); *at;) {
+ 		size_t length = 0;

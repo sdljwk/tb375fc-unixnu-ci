@@ -1697,7 +1697,10 @@ extern "C" void native_adreno_disarm_display_watch(void)
 {
 }
 
+extern "C" uint32_t tb375fc_mali_wait_ws_idle(uint32_t max_us);
+
 extern "C" void native_adreno_display_fence_wait(void)
 {
+    (void)tb375fc_mali_wait_ws_idle(40000u);
 }
 #endif /* !XNU_TB710FU_A750 */

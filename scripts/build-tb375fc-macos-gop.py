@@ -388,6 +388,39 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         1)
 
     text = text.replace('mapDeviceMemoryWithIndex(0,kIOMapInhibitCache)', 'mapDeviceMemoryWithIndex(0,kIOMapWriteCombineCache)', 1)
+
+    # Wait for Mali-G615 WindowServer CSG0 to finish rendering before cache-flushing and
+    # reading the IOSurface (prevents half-drawn/flickering Metal frames on didSchedule swaps).
+    dcache_decl = 'extern "C" void flush_dcache64(addr64_t addr,unsigned count,int phys);'
+    if text.count(dcache_decl) != 1:
+        raise SystemExit('NativeLegacyDisplay.cpp flush_dcache64 decl changed')
+    text = text.replace(
+        dcache_decl,
+        dcache_decl + '\nextern "C" uint32_t tb375fc_mali_wait_ws_idle(uint32_t max_us);',
+        1,
+    )
+    dcache_call = 'flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);'
+    if text.count(dcache_call) != 1:
+        raise SystemExit('NativeLegacyDisplay.cpp flush_dcache64 call changed')
+    text = text.replace(
+        dcache_call,
+        'tb375fc_mali_wait_ws_idle(40000u);\n        ' + dcache_call,
+        1,
+    )
+
+    # On macOS 27.3 (26C5035r), IODisplay is abstract (alloc() returns NULL); fall back to concrete AppleDisplay.
+    iodisp_alloc = 'OSObject *object=(loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError)?OSMetaClass::allocClassWithName("IODisplay"):nullptr;'
+    if text.count(iodisp_alloc) != 1:
+        raise SystemExit('NativeLegacyDisplay.cpp attachDisplayObject alloc changed')
+    text = text.replace(
+        iodisp_alloc,
+        'OSObject *object=nullptr;\n'
+        '        if(loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError) {\n'
+        '            object=OSMetaClass::allocClassWithName("IODisplay");\n'
+        '            if(!object) object=OSMetaClass::allocClassWithName("AppleDisplay");\n'
+        '        }',
+        1,
+    )
     return text
 
 

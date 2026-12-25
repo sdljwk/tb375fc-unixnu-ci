@@ -977,7 +977,13 @@ int tb375fc_ufs_write_mrdump_block(uint32_t lba, const void *in)
 {
     if (!in || lba < (31170552u + 63492u) || lba >= (31170552u + 64512u)) return -(int)TB375FC_UFS_POLICY;
     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return -(int)error_code;
-    if (!try_lock(&io_lock)) return -(int)TB375FC_UFS_BUSY;
+    {
+        uint64_t wait_limit = ticks() + (frequency ? (frequency / 100u) : 240000u);
+        while (!try_lock(&io_lock)) {
+            if (ticks() >= wait_limit) return -(int)TB375FC_UFS_BUSY;
+            __asm__ volatile("yield" ::: "memory");
+        }
+    }
     const uint8_t *p = (const uint8_t *)in;
     for (uint32_t i = 0; i < BLOCK; i++) bounce[i] = p[i];
     bounce_xfer_bytes = BLOCK;
