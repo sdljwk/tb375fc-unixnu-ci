@@ -18,5 +18,9 @@ typedef NS_ENUM(NSUInteger, MTLForwardProgressUsage) {
 @end
 #endif
 
-static inline void nativeMaliLogLine(const char *msg) { (void)msg; }
+#ifdef __cplusplus
+extern "C" void nativeMaliLogLine(const char *msg);
+#else
+extern void nativeMaliLogLine(const char *msg);
+#endif
 #endif

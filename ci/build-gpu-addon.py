@@ -261,6 +261,306 @@ def build_rust_ffi(nm_dir: Path, target_dir: Path, sdk: str, platform: str) -> P
     return lib_a
 
 
+def patch_nativemali_v2_for_macos(text: str) -> str:
+    """Adapt NativeMaliMetalV2.mm for ARM Mali-G615 Valhall v11 on macOS 27.3.
+
+    Upstream NativeMaliMetalV2.mm overloads `#if TARGET_OS_IPHONE` to distinguish
+    Mali-G615 (iPadOS 27) from Qualcomm Adreno 740/750 (macOS 27). Keep true
+    macOS OS/SDK guards (IOSurface/mach_vm headers, IOGPUMetalDevice base class,
+    MTLForwardProgressUsage, macOS supportsFeatureSet:, _MTLDevice init hooks)
+    intact while enabling every Mali-G615 hardware path and matching WindowServer.
+    """
+    def replace_exact(src: str, old: str, new: str, label: str, expected: int = 1) -> str:
+        cnt = src.count(old)
+        assert cnt == expected, f"NativeMaliMetalV2.mm patch '{label}' matched {cnt} times (expected {expected})"
+        return src.replace(old, new)
+
+    text = replace_exact(text, "pso.reflection;", "[(id)pso reflection];", "pso.reflection", expected=3)
+
+    # 1. Always publish on TB375FC (avoid sandbox access() denials on sibling marker).
+    text = replace_exact(
+        text,
+        "static BOOL nm_check_publish_marker(void) {\n#if TARGET_OS_IPHONE\n    return YES;",
+        "static BOOL nm_check_publish_marker(void) {\n#if 1 /* TB375FC Mali-G615 macOS */\n    return YES;",
+        "nm_check_publish_marker",
+    )
+
+    # 2. Treat WindowServer identically to backboardd (compositor BO pool limits,
+    #    AFBC swapchain shadow proxy, [ws-iosurf] / [ws-splits] telemetry).
+    text = replace_exact(
+        text,
+        'sIsBb = (prog && strcmp(prog, "backboardd") == 0) ? 1 : 0;',
+        'sIsBb = (prog && (strcmp(prog, "backboardd") == 0 || strcmp(prog, "WindowServer") == 0)) ? 1 : 0;',
+        "nm_v2_is_backboardd_process",
+    )
+
+    # 3. Enable [nm-err] kernel telemetry via Tb375fcMacos27Tunings.mm nativeMaliLogLine().
+    text = replace_exact(
+        text,
+        '    os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);\n#if TARGET_OS_IPHONE\n    if (seq < 48u) {',
+        '    os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);\n#if 1 /* TB375FC Mali-G615 macOS */\n    if (seq < 48u) {',
+        "nm_err_kernel_log",
+    )
+
+    # 4. Exclude YCbCr video surfaces from 30s strong idle LRU + enable YCbCr shadow refresh/cache clean.
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    const OSType relFourCC = root->_iosurface ? IOSurfaceGetPixelFormat(root->_iosurface) : 0u;",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    const OSType relFourCC = root->_iosurface ? IOSurfaceGetPixelFormat(root->_iosurface) : 0u;",
+        "ycbcr_lru_exclude",
+    )
+    text = replace_exact(
+        text,
+        "    IOSurfaceRef surf = tex->_iosurface;\n#if TARGET_OS_IPHONE\n    if (tex->_isYcbcrRgbProxy && tex->_res.cpu_ptr && tex->_desc) {",
+        "    IOSurfaceRef surf = tex->_iosurface;\n#if 1 /* TB375FC Mali-G615 macOS */\n    if (tex->_isYcbcrRgbProxy && tex->_res.cpu_ptr && tex->_desc) {",
+        "ycbcr_rgb_proxy_refresh",
+    )
+    text = replace_exact(
+        text,
+        "    cb->_videoUseSurfaces.push_back(surf);\n#if TARGET_OS_IPHONE\n    NMV2DeviceState *devSt = cb->_device ? nm_v2_state(cb->_device) : nullptr;",
+        "    cb->_videoUseSurfaces.push_back(surf);\n#if 1 /* TB375FC Mali-G615 macOS */\n    NMV2DeviceState *devSt = cb->_device ? nm_v2_state(cb->_device) : nullptr;",
+        "ycbcr_dcache_clean",
+    )
+
+    # 5. Mali linear Depth32Float_Stencil8 / Stencil8 views, render passes, store actions, and blits
+    #    (Adreno-only TILE6_3 checks break Mali where linear D32S8/S8 is native).
+    text = replace_exact(
+        text,
+        "         parentFmt == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&\n#if TARGET_OS_IPHONE\n         (_layout == NM_LAYOUT_LINEAR || _layout == NM_LAYOUT_TILED_6_3));",
+        "         parentFmt == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&\n#if 1 /* TB375FC Mali-G615 macOS */\n         (_layout == NM_LAYOUT_LINEAR || _layout == NM_LAYOUT_TILED_6_3));",
+        "d32s8_views_linear",
+        expected=2,
+    )
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n            const BOOL dsNeedsIo =",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n            const BOOL dsNeedsIo =",
+        "rp_d32s8_tile63",
+    )
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n            const BOOL sNeedsIo =",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n            const BOOL sNeedsIo =",
+        "rp_stencil_tile63",
+    )
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n        const BOOL dNeedsIo =",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n        const BOOL dNeedsIo =",
+        "rp_depth_only_tile63",
+    )
+    text = replace_exact(
+        text,
+        "        sFmtFast == NM_FMT_DEPTH32_FLOAT_STENCIL8 && dFmtFast == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&\n#if TARGET_OS_IPHONE\n        (s->_layout == NM_LAYOUT_LINEAR || s->_layout == NM_LAYOUT_TILED_6_3) &&",
+        "        sFmtFast == NM_FMT_DEPTH32_FLOAT_STENCIL8 && dFmtFast == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&\n#if 1 /* TB375FC Mali-G615 macOS */\n        (s->_layout == NM_LAYOUT_LINEAR || s->_layout == NM_LAYOUT_TILED_6_3) &&",
+        "blit_copy_tex_d32s8_linear",
+    )
+    text = replace_exact(
+        text,
+        "        if ((wantDepth || wantStencil) &&\n#if TARGET_OS_IPHONE\n            (d->_layout == NM_LAYOUT_LINEAR || d->_layout == NM_LAYOUT_TILED_6_3) &&",
+        "        if ((wantDepth || wantStencil) &&\n#if 1 /* TB375FC Mali-G615 macOS */\n            (d->_layout == NM_LAYOUT_LINEAR || d->_layout == NM_LAYOUT_TILED_6_3) &&",
+        "blit_copy_buf_to_tex_d32s8_linear",
+    )
+    text = replace_exact(
+        text,
+        "        if ((wantDepth || wantStencil) &&\n#if TARGET_OS_IPHONE\n            (s->_layout == NM_LAYOUT_LINEAR || s->_layout == NM_LAYOUT_TILED_6_3) &&",
+        "        if ((wantDepth || wantStencil) &&\n#if 1 /* TB375FC Mali-G615 macOS */\n            (s->_layout == NM_LAYOUT_LINEAR || s->_layout == NM_LAYOUT_TILED_6_3) &&",
+        "blit_copy_tex_to_buf_d32s8_linear",
+    )
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n    if (mapped == NM_STORE_ACTION_STORE &&\n        _depthAttachment->_nmPixelFormat == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n    if (mapped == NM_STORE_ACTION_STORE &&\n        _depthAttachment->_nmPixelFormat == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&",
+        "set_depth_store_tile63",
+    )
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n    if (mapped == NM_STORE_ACTION_STORE && _stencilAttachment->_layout != NM_LAYOUT_TILED_6_3) {",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n    if (mapped == NM_STORE_ACTION_STORE && _stencilAttachment->_layout != NM_LAYOUT_TILED_6_3) {",
+        "set_stencil_store_tile63",
+    )
+
+    # 6. Mali UBO arbitrary alignment, heap/private AFBC & 16x16 U-interleaved RTs, swapchain AFBC proxy,
+    #    memoryless TBDR handling, Mali YCbCr NEON conversion, and 64B/16B IOSurface alignment.
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    static const BOOL sDisableHeapTiled = []() {",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    static const BOOL sDisableHeapTiled = []() {",
+        "mali_heap_tiled",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    // Mali-G615 Valhall MALI_BUFFER supports arbitrary byte/4B-aligned base VAs natively",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    // Mali-G615 Valhall MALI_BUFFER supports arbitrary byte/4B-aligned base VAs natively",
+        "mali_ubo_align",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n        // Mali-G615 v13: Per-swapchain AFBC 16x16 shadow proxy",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n        // Mali-G615 v13: Per-swapchain AFBC 16x16 shadow proxy",
+        "mali_afbc_swap_proxy",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    // Mali-G615 v13: Hardware AFBC 16x16 (lossless compression + tiled headers)",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    // Mali-G615 v13: Hardware AFBC 16x16 (lossless compression + tiled headers)",
+        "mali_private_afbc_rt",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    // Mali-G615 TBDR renders MTLStorageModeMemoryless targets strictly inside on-chip tile memory",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    // Mali-G615 TBDR renders MTLStorageModeMemoryless targets strictly inside on-chip tile memory",
+        "mali_memoryless_tbdr",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    const BOOL bindBiPlanarYCbCr = NO;",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    const BOOL bindBiPlanarYCbCr = NO;",
+        "mali_ycbcr_combined_neon",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n    const BOOL isYcbcrSurf =",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n    const BOOL isYcbcrSurf =",
+        "mali_iosurface_align",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n            static const BOOL sDisableAfbcSwapShadow = []() {",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n            static const BOOL sDisableAfbcSwapShadow = []() {",
+        "mali_swapchain_candidate_and_log",
+    )
+
+    # 7. Disable Adreno bindless FB_FETCH slots 192..199 (Mali uses on-chip Valhall LD_TILE)
+    #    and advertise ARM Mali-G615 capabilities (matching verified iPadOS 27 Mali-G615 runtime).
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n            if ((fbFetchMask & 0xFFu) != 0u) {\n                const uint32_t hiFb =",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n            if ((fbFetchMask & 0xFFu) != 0u) {\n                const uint32_t hiFb =",
+        "disable_adreno_fbfetch_slot_max",
+    )
+    text = replace_exact(
+        text,
+        "#if !TARGET_OS_IPHONE\n            if ((fbFetchMask & 0xFFu) != 0u) {\n                for (uint32_t rt = 0; rt < 8u; ++rt) {",
+        "#if 0 /* TB375FC Mali-G615 macOS */\n            if ((fbFetchMask & 0xFFu) != 0u) {\n                for (uint32_t rt = 0; rt < 8u; ++rt) {",
+        "disable_adreno_fbfetch_slot_pack",
+    )
+    text = replace_exact(
+        text,
+        '- (NSString *)productName {\n#if TARGET_OS_IPHONE\n    return @"ARM Mali-G615 MC5";',
+        '- (NSString *)productName {\n#if 1 /* TB375FC Mali-G615 macOS */\n    return @"ARM Mali-G615 MC5";',
+        "mali_product_name",
+    )
+    text = replace_exact(
+        text,
+        '- (NSString *)vendorName {\n#if TARGET_OS_IPHONE\n    return @"ARM";',
+        '- (NSString *)vendorName {\n#if 1 /* TB375FC Mali-G615 macOS */\n    return @"ARM";',
+        "mali_vendor_name",
+    )
+    text = replace_exact(
+        text,
+        '- (NSString *)familyName {\n#if TARGET_OS_IPHONE\n    return @"Mali-G615";',
+        '- (NSString *)familyName {\n#if 1 /* TB375FC Mali-G615 macOS */\n    return @"Mali-G615";',
+        "mali_family_name",
+    )
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n// Mali-G615 TBDR renders into on-chip tile memory",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n// Mali-G615 TBDR renders into on-chip tile memory",
+        "mali_prog_blend_caps",
+    )
+    text = replace_exact(
+        text,
+        "- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily {\n#if TARGET_OS_IPHONE\n    if ((NSInteger)gpuFamily >= (NSInteger)MTLGPUFamilyApple3",
+        "- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily {\n#if 1 /* TB375FC Mali-G615 macOS */\n    if ((NSInteger)gpuFamily >= (NSInteger)MTLGPUFamilyApple3",
+        "mali_renderbox_apple3_filter",
+    )
+
+    # 8. Enable per-process sDevice singleton + [nm-mali-v2] init log on macOS,
+    #    keeping the iPadOS-24A446-specific QuartzCore branch patch strictly under TARGET_OS_IPHONE.
+    text = replace_exact(
+        text,
+        "#if TARGET_OS_IPHONE\n"
+        "    static id sDevice = nil;\n"
+        "    static bool sTried = false;\n"
+        "    NMV2_LOCK_RAW(sKeptShellsLock) {\n"
+        "        if (sTried) {\n"
+        "            return (NativeAdrenoMetalDevice *)sDevice;\n"
+        "        }\n"
+        "        sTried = true;\n"
+        "    }\n"
+        "    const char *prog = getprogname();\n"
+        '    if (prog && strcmp(prog, "backboardd") == 0) {\n'
+        "        (void)nm_tb375fc_patch_24A446_framebuffer_branch_once();\n"
+        "    }\n"
+        "#endif\n"
+        "    NMV2DeviceState *state = [[NMV2DeviceState alloc] initWithAcceleratorPort:port];\n"
+        "    if (!state) {\n"
+        "        return nil;\n"
+        "    }\n"
+        "    id deviceObj = nm_v2_make_metal_device(state);\n"
+        "#if TARGET_OS_IPHONE\n"
+        "    if (state->_dev) {\n"
+        "        char bootMsg[160]{};\n"
+        "        snprintf(bootMsg, sizeof(bootMsg),\n"
+        '                 "[nm-mali-v2] init pid=%d proc=%s chip=0x%08x cores=%u coh=%u dev=%p",\n'
+        '                 (int)getpid(), prog ? prog : "?",\n'
+        "                 state->_devInfo.chip_id, state->_devInfo.gpu_core_count, state->_devInfo.owned_coherent,\n"
+        "                 (__bridge void *)deviceObj);\n"
+        "        nm_v2_device_debug_log(state->_dev, bootMsg);\n"
+        "    }\n"
+        "    NMV2_LOCK_RAW(sKeptShellsLock) {\n"
+        "        sDevice = deviceObj;\n"
+        "    }\n"
+        "#endif",
+        "#if 1 /* TB375FC Mali-G615 macOS */\n"
+        "    static id sDevice = nil;\n"
+        "    static bool sTried = false;\n"
+        "    NMV2_LOCK_RAW(sKeptShellsLock) {\n"
+        "        if (sTried) {\n"
+        "            return (NativeAdrenoMetalDevice *)sDevice;\n"
+        "        }\n"
+        "        sTried = true;\n"
+        "    }\n"
+        "    const char *prog = getprogname();\n"
+        "#if TARGET_OS_IPHONE\n"
+        '    if (prog && strcmp(prog, "backboardd") == 0) {\n'
+        "        (void)nm_tb375fc_patch_24A446_framebuffer_branch_once();\n"
+        "    }\n"
+        "#endif\n"
+        "#endif\n"
+        "    NMV2DeviceState *state = [[NMV2DeviceState alloc] initWithAcceleratorPort:port];\n"
+        "    if (!state) {\n"
+        "        return nil;\n"
+        "    }\n"
+        "    id deviceObj = nm_v2_make_metal_device(state);\n"
+        "#if 1 /* TB375FC Mali-G615 macOS */\n"
+        "    if (state->_dev) {\n"
+        "        char bootMsg[160]{};\n"
+        "        snprintf(bootMsg, sizeof(bootMsg),\n"
+        '                 "[nm-mali-v2] init pid=%d proc=%s chip=0x%08x cores=%u coh=%u dev=%p",\n'
+        '                 (int)getpid(), prog ? prog : "?",\n'
+        "                 state->_devInfo.chip_id, state->_devInfo.gpu_core_count, state->_devInfo.owned_coherent,\n"
+        "                 (__bridge void *)deviceObj);\n"
+        "        nm_v2_device_debug_log(state->_dev, bootMsg);\n"
+        "    }\n"
+        "    NMV2_LOCK_RAW(sKeptShellsLock) {\n"
+        "        sDevice = deviceObj;\n"
+        "    }\n"
+        "#endif",
+        "singleton_and_init_log",
+    )
+
+    # Verify only the 10 true OS/SDK TARGET_OS_IPHONE preprocessor directives remain.
+    remaining = [
+        (idx, line.strip())
+        for idx, line in enumerate(text.splitlines(), 1)
+        if re.match(r"^\s*#\s*if\b.*TARGET_OS_IPHONE", line)
+    ]
+    assert len(remaining) == 10, f"Unexpected remaining TARGET_OS_IPHONE guards ({len(remaining)} != 10): {remaining}"
+    return text
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--upstream", required=True, type=Path, help="liimagination/UniXNU-tb375fc checkout")
@@ -341,34 +641,17 @@ def main():
         compat_h = Path(__file__).resolve().parent / "macos15-metal4-compat.h"
         common_objc_flags.extend(["-include", str(compat_h)])
         v2_patched = obj_dir / "NativeMaliMetalV2_macos.mm"
-        v2_text = v2_src.read_text().replace("pso.reflection;", "[(id)pso reflection];")
-        mac_log_anchor = "    id deviceObj = nm_v2_make_metal_device(state);\n#if TARGET_OS_IPHONE\n    if (state->_dev) {\n"
-        assert v2_text.count(mac_log_anchor) == 1, "NativeMaliMetalV2.mm init anchor changed"
-        v2_text = v2_text.replace(
-            mac_log_anchor,
-            "    id deviceObj = nm_v2_make_metal_device(state);\n"
-            "#if !TARGET_OS_IPHONE\n"
-            "    if (state->_dev) {\n"
-            "        const char *mprog = getprogname();\n"
-            "        char bootMsg[160]{};\n"
-            "        snprintf(bootMsg, sizeof(bootMsg),\n"
-            '                 "[nm-mali-v2] init pid=%d proc=%s chip=0x%08x cores=%u coh=%u dev=%p",\n'
-            '                 (int)getpid(), mprog ? mprog : "?",\n'
-            "                 state->_devInfo.chip_id, state->_devInfo.gpu_core_count, state->_devInfo.owned_coherent,\n"
-            "                 (__bridge void *)deviceObj);\n"
-            "        nm_v2_device_debug_log(state->_dev, bootMsg);\n"
-            "    }\n"
-            "#endif\n"
-            "#if TARGET_OS_IPHONE\n"
-            "    if (state->_dev) {\n",
-            1,
-        )
-        v2_patched.write_text(v2_text)
+        v2_patched.write_text(patch_nativemali_v2_for_macos(v2_src.read_text()))
         v2_src = v2_patched
     v2_o = obj_dir / "NativeMaliMetalV2.o"
     run([*common_objc_flags, "-x", "objective-c++", "-c", v2_src, "-o", v2_o])
     objc_objs = [v2_o]
-    if not is_macos:
+    if is_macos:
+        mac_tune_src = Path(__file__).resolve().parent / "Tb375fcMacos27Tunings.mm"
+        mac_tune_o = obj_dir / "Tb375fcMacos27Tunings.o"
+        run([*common_objc_flags, "-x", "objective-c++", "-c", mac_tune_src, "-o", mac_tune_o])
+        objc_objs.append(mac_tune_o)
+    else:
         tune_o = obj_dir / "Tb375fcIos27Tunings.o"
         vt_o = obj_dir / "Tb375fcVideoToolbox.o"
         run([*common_objc_flags, "-x", "objective-c++", "-c", nm_dir / "objc/Tb375fcIos27Tunings.mm", "-o", tune_o])

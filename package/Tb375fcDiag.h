@@ -31,6 +31,8 @@ void tb375fc_diag_panic(const char *text);
  */
 void tb375fc_diag_poll(void);
 int tb375fc_diag_flush(void);
+int tb375fc_diag_flush_sleepable(void);
+void tb375fc_diag_sleep_ms(uint32_t ms);
 int tb375fc_diag_stop(void);
 uint32_t tb375fc_diag_last_error(void);
 /* LUN2 READ(10), exactly 4096 bytes. Caller bounds its root window; reads are

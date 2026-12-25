@@ -22,6 +22,10 @@
 namespace {
 
 constexpr uint16_t kMetaClassBaseDiversity = 0xcda1; /* "_ZTV15OSMetaClassBase" */
+/* Verified 26C5035r com.apple.iokit.IOHIDFamily unslid kernel VAs (prelink-kernel.macho). */
+constexpr uintptr_t kHidMetaClassVa = 0xfffffff00cc24958ULL; /* __ZN11IOHIDDevice10gMetaClassE */
+constexpr uintptr_t kHidVtableVa    = 0xfffffff0085ef6e0ULL; /* __ZTV11IOHIDDevice + 0x10 (slot 0) */
+constexpr uintptr_t kHidC2Va        = 0xfffffff00ab353f0ULL; /* __ZN11IOHIDDeviceC2EPK11OSMetaClass */
 
 /* 5-byte HID Absolute Pointer / Mouse report descriptor (macOS IOHIDEventDriver):
  *   Byte 0:   Buttons (bit 0 = Left Click, bits 1..7 = pad)
@@ -177,48 +181,88 @@ IOService *tb375fc_touch_hid_allocate(void)
         return nullptr;
     }
 
+    if (hidMeta->getClassSize() != TB710FU_HID_INSTANCE_BYTES) {
+        IOLog("Tb375fcTouchHidMacos: IOHIDDevice size=0x%x != 0x%x\n",
+              hidMeta->getClassSize(), TB710FU_HID_INSTANCE_BYTES);
+        return nullptr;
+    }
+
     if (!gTouchMeta) {
-        gTouchMeta = new (gTouchMetaStorage)
-            Tb375fcTouchMetaClass("Tb375fcTouchHid", hidMeta, hidMeta->getClassSize());
-    }
-
-    OSObject *obj = hidMeta->alloc();
-    if (!obj) {
-        IOLog("Tb375fcTouchHidMacos: IOHIDDevice::alloc failed\n");
+        IOLog("Tb375fcTouchHidMacos: gTouchMeta not registered via preModLoad/postModLoad\n");
         return nullptr;
     }
-    IOService *dev = static_cast<IOService *>(obj);
 
-    void *live = ptrauth_strip(*(void **)(void *)dev, ptrauth_key_cxx_vtable_pointer);
-    if (!live || !is_kernel_pointer(live)) {
-        IOLog("Tb375fcTouchHidMacos: invalid live vtable\n");
-        dev->release();
+    /* IOHIDDevice is abstract (hidMeta->alloc() returns nullptr). Adopt its live slid
+     * vtable + C2 base constructor using the exact 26C5035r pattern proven in Tb375fcEthernet. */
+    const uintptr_t metaAddr = (uintptr_t)hidMeta;
+    const uintptr_t slide = metaAddr - kHidMetaClassVa;
+    if ((slide & 0x3fffULL) != 0ULL) {
+        IOLog("Tb375fcTouchHidMacos: unaligned slide=0x%llx (meta=%p)\n",
+              (unsigned long long)slide, (const void *)hidMeta);
         return nullptr;
+    }
+
+    const uintptr_t liveVtableAddr = kHidVtableVa + slide;
+    const uintptr_t c2Addr = kHidC2Va + slide;
+    if (!is_kernel_pointer((const void *)liveVtableAddr) || (liveVtableAddr & 7u) != 0u ||
+        !is_kernel_pointer((const void *)c2Addr) || (c2Addr & 3u) != 0u) {
+        IOLog("Tb375fcTouchHidMacos: invalid vtable=%p or c2=%p\n",
+              (void *)liveVtableAddr, (void *)c2Addr);
+        return nullptr;
+    }
+
+    uint32_t c2Prologue = 0;
+    memcpy(&c2Prologue, (const void *)c2Addr, sizeof(c2Prologue));
+    if (c2Prologue != 0xd503245fu) {
+        IOLog("Tb375fcTouchHidMacos: C2 prologue 0x%08x != bti c at %p\n",
+              c2Prologue, (void *)c2Addr);
+        return nullptr;
+    }
+
+    const volatile uint64_t *liveVtable = (const volatile uint64_t *)liveVtableAddr;
+    for (unsigned i = 0; i < TB710FU_HID_VTABLE_SLOTS; ++i) {
+        const uint64_t entry = liveVtable[i];
+        const void *raw = ptrauth_strip((const void *)(uintptr_t)entry, ptrauth_key_function_pointer);
+        if (!entry || !is_kernel_pointer(raw)) {
+            IOLog("Tb375fcTouchHidMacos: bad live vtable slot %u (%p)\n", i, raw);
+            return nullptr;
+        }
     }
 
     for (unsigned i = 0; i < TB710FU_HID_VTABLE_SLOTS; ++i) {
-        const uint64_t entry = ((const uint64_t *)live)[i];
-        const void *raw = ptrauth_strip((const void *)(uintptr_t)entry, ptrauth_key_function_pointer);
-        if (!entry || !is_kernel_pointer(raw)) {
-            IOLog("Tb375fcTouchHidMacos: bad slot %u\n", i);
-            dev->release();
-            return nullptr;
-        }
-        gAdoptedHidVtable[i] = (uint64_t)(uintptr_t)ptrauth_sign_unauthenticated(
-            (void *)raw, ptrauth_key_function_pointer,
-            ptrauth_blend_discriminator((void *)&gAdoptedHidVtable[i], tb710fu_hid_slot_diversity[i]));
+        const uint16_t div = tb710fu_hid_slot_diversity[i];
+        void *resigned = ptrauth_auth_and_resign(
+            (void *)(uintptr_t)liveVtable[i],
+            ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator((void *)(uintptr_t)&liveVtable[i], div),
+            ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator((void *)&gAdoptedHidVtable[i], div));
+        gAdoptedHidVtable[i] = (uint64_t)(uintptr_t)resigned;
     }
     install_hid_override(gAdoptedHidVtable, TB710FU_HID_SLOT_GET_META_CLASS, (void *)&hid_get_meta_class);
     install_hid_override(gAdoptedHidVtable, TB710FU_HID_SLOT_NEW_REPORT_DESC, (void *)&hid_new_report_descriptor);
 
+    void *rawObj = OSObject::operator new(TB710FU_HID_INSTANCE_BYTES);
+    if (!rawObj) {
+        IOLog("Tb375fcTouchHidMacos: OSObject::operator new(0x%x) failed\n", TB710FU_HID_INSTANCE_BYTES);
+        return nullptr;
+    }
+    memset(rawObj, 0, TB710FU_HID_INSTANCE_BYTES);
+
+    typedef void (*C2Fn)(void *, const OSMetaClass *);
+    C2Fn c2 = reinterpret_cast<C2Fn>(
+        ptrauth_sign_unauthenticated((void *)c2Addr, ptrauth_key_function_pointer, 0));
+    c2(rawObj, gTouchMeta);
+
     void *signedVptr = ptrauth_sign_unauthenticated(
         (void *)gAdoptedHidVtable, ptrauth_key_cxx_vtable_pointer,
-        ptrauth_blend_discriminator((void *)dev, kMetaClassBaseDiversity));
-    memcpy(dev, &signedVptr, sizeof(signedVptr));
+        ptrauth_blend_discriminator(rawObj, kMetaClassBaseDiversity));
+    memcpy(rawObj, &signedVptr, sizeof(signedVptr));
 
+    IOService *dev = reinterpret_cast<IOService *>(rawObj);
     gTouchHidDevice = dev;
-    IOLog("Tb375fcTouchHidMacos: allocated & adopted %u IOHIDDevice slots (size=0x%x)\n",
-          TB710FU_HID_VTABLE_SLOTS, hidMeta->getClassSize());
+    IOLog("Tb375fcTouchHidMacos: allocated & adopted %u IOHIDDevice slots (size=0x%x slide=0x%llx)\n",
+          TB710FU_HID_VTABLE_SLOTS, hidMeta->getClassSize(), (unsigned long long)slide);
     return dev;
 }
 

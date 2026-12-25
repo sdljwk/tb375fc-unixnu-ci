@@ -562,7 +562,9 @@ static void gpu_filter_char(char c)
         "Mali", "AGX", "NativeAdreno", "IOUC", "MACF", "iokit",
         "Metal", "GPU", "gpu", "addon", "panic", "M3-STAT", "Corpse",
         "Tb375fcTouch", "MT6897 ZC", "watchdog-policy",
-        "owner Data", "WindowServer", "nm-mali", "nm-err", "GopDisplay", "AppleDisplay"
+        "owner Data", "WindowServer", "nm-mali", "nm-err", "nm-ycbcr",
+        "ws-iosurf", "ws-splits", "mali-ws", "hid-tree", "tbdiag",
+        "GopDisplay", "AppleDisplay"
     };
     int match = 0;
     for (unsigned t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {
@@ -599,7 +601,19 @@ static uint32_t snapshot_stream(uint32_t off, const char *title,
     return off;
 }
 
-int tb375fc_diag_flush(void)
+static int write_mrdump_block_retry(uint32_t lba, const void *in, int allow_sleep)
+{
+    int rc = tb375fc_ufs_write_mrdump_block(lba, in);
+    if (!allow_sleep) return rc;
+    /* Retry -TB375FC_UFS_BUSY (-2) by yielding CPU cleanly so APFS UFS owners finish. */
+    for (unsigned attempt = 0; rc == -2 && attempt < 40u; attempt++) {
+        tb375fc_diag_sleep_ms(5u);
+        rc = tb375fc_ufs_write_mrdump_block(lba, in);
+    }
+    return rc;
+}
+
+static int diag_flush_internal(int allow_sleep)
 {
     if (!__atomic_load_n(&enabled, __ATOMIC_ACQUIRE)) return -(int)tb375fc_diag_last_error();
     if (!try_lock(&io_lock)) return -(int)TB375FC_DIAG_BUSY;
@@ -623,12 +637,12 @@ int tb375fc_diag_flush(void)
     uint32_t next = seq + 1u, base = MRD_LBA + LOG_BLOCK + (next & 1u) * SLOT_BLOCKS;
     uint32_t previous_error = __atomic_load_n(&error_code, __ATOMIC_RELAXED);
     zero(bounce, BLOCK);
-    int result = tb375fc_ufs_write_mrdump_block(base, bounce); /* invalidate target, keep other slot intact */
+    int result = write_mrdump_block_retry(base, bounce, allow_sleep); /* invalidate target, keep other slot intact */
     for (uint32_t off = 0; !result && off < len; off += BLOCK) {
         zero(bounce, BLOCK);
         uint32_t n = len - off < BLOCK ? len - off : BLOCK;
         for (uint32_t i = 0; i < n; i++) bounce[i] = snapshot[off + i];
-        result = tb375fc_ufs_write_mrdump_block(base + 1u + off / BLOCK, bounce);
+        result = write_mrdump_block_retry(base + 1u + off / BLOCK, bounce, allow_sleep);
     }
     if (!result) {
         zero(bounce, BLOCK);
@@ -641,12 +655,22 @@ int tb375fc_diag_flush(void)
         put32(bounce + 40, (uint32_t)count); put32(bounce + 44, (uint32_t)(count >> 32));
         put32(bounce + 48, (uint32_t)boot_counter); put32(bounce + 52, (uint32_t)(boot_counter >> 32));
         put32(bounce + 56, previous_error); put32(bounce + 60, crc32(bounce, 60));
-        result = tb375fc_ufs_write_mrdump_block(base, bounce); /* only now is this slot a valid record */
+        result = write_mrdump_block_retry(base, bounce, allow_sleep); /* only now is this slot a valid record */
     }
     if (!result) { seq = next; __atomic_store_n(&error_code, 0u, __ATOMIC_RELAXED); }
     last_flush = ticks();
     unlock(&io_lock);
     return result;
+}
+
+int tb375fc_diag_flush(void)
+{
+    return diag_flush_internal(0);
+}
+
+int tb375fc_diag_flush_sleepable(void)
+{
+    return diag_flush_internal(1);
 }
 
 int tb375fc_diag_vm_ready(void)

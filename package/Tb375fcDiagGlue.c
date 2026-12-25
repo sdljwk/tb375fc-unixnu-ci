@@ -556,9 +556,16 @@ report_waits(unsigned seconds)
 	}
 }
 
+void
+tb375fc_diag_sleep_ms(uint32_t ms)
+{
+	IOSleep(ms);
+}
+
 static void
 poll_thread(__unused void *param, __unused wait_result_t wr)
 {
+	unsigned flush_err_logs = 0;
 	for (unsigned seconds = 0;; seconds++) {
 		if (wdt && seconds < WDT_PET_SECONDS) {
 			*(volatile uint32_t *)(wdt + WDT_RESTART) = WDT_RESTART_KEY;
@@ -570,7 +577,17 @@ poll_thread(__unused void *param, __unused wait_result_t wr)
 			report_waits(seconds);
 		}
 		IOSleep(1000);
-		tb375fc_diag_poll();
+		if (seconds < 60 || (seconds & 1u) == 0u) {
+			int rc = tb375fc_diag_flush_sleepable();
+			if (rc != 0 && flush_err_logs < 12u) {
+				flush_err_logs++;
+				put_str("[tbdiag] flush err=");
+				put_dec(rc);
+				put_str(" t=");
+				put_dec(seconds);
+				tb375fc_diag_putc('\n');
+			}
+		}
 	}
 }
 
