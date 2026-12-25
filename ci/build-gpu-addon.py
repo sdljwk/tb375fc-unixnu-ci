@@ -638,6 +638,16 @@ def main():
     ]
     v2_src = nm_dir / "objc/NativeMaliMetalV2.mm"
     if is_macos:
+        metal_hdrs = ""
+        metal_hdr_dir = Path(sdk) / "System/Library/Frameworks/Metal.framework/Headers"
+        if metal_hdr_dir.is_dir():
+            metal_hdrs = "\n".join(p.read_text(errors="ignore") for p in metal_hdr_dir.glob("*.h"))
+        if "MTLBufferSparseTier" in metal_hdrs:
+            common_objc_flags.append("-DNM_HAS_MTL_SPARSE_TIER=1")
+        if "MTLForwardProgressUsage" in metal_hdrs:
+            common_objc_flags.append("-DNM_HAS_MTL_FORWARD_PROGRESS_USAGE=1")
+        if "MTLFunctionReflection" in metal_hdrs:
+            common_objc_flags.append("-DNM_HAS_MTL_FUNCTION_REFLECTION=1")
         compat_h = Path(__file__).resolve().parent / "macos15-metal4-compat.h"
         common_objc_flags.extend(["-include", str(compat_h)])
         v2_patched = obj_dir / "NativeMaliMetalV2_macos.mm"
