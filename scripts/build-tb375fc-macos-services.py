@@ -98,7 +98,7 @@ def main():
         objs.append(co)
     for cppname in ("Tb375fcTouchProbe.cpp", "Tb375fcTouchHidMacos.cpp"):
         co = out / (Path(cppname).stem + ".o")
-        compile_one(build_mod, cxx_rec, device / "package/touch-m4" / cppname, co, touch_inc)
+        compile_one(build_mod, cxx_rec, device / "package/touch-m4" / cppname, co, touch_inc, ["-DTB375FC_MACOS27=1"])
         objs.append(co)
 
     # 4. Mali-G615 CSF GPU + VDEC + Runtime AGXAccelerator (26C5035r)

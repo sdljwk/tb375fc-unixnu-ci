@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// TB375FC macOS 27.3 (26C5035r) IOHIDDevice runtime vtable adoption for NT36532 Touch Pointer.
-// Zero prelinked kext link symbols or hardcoded addresses: adopts the live IOHIDDevice
-// vtable at boot using the verified 334-slot 26C5035r diversity table.
+// TB375FC macOS 27.3 (26C5035r) IOHIDDevice + IOHIDEventDriver Mouse/Absolute Pointer bridge.
+//
+// Why this architecture is required on macOS 27.3 (26C5035r):
+//   1. Publishing a Digitizer (0x0D/0x01) with Built-In/DisplayIntegrated causes macOS hidd /
+//      BackBoard to hijack the device into BKDirectTouchState, which does not move the desktop
+//      mouse cursor.
+//   2. Prelinked IOHIDEventDriver::parseRelativeElement() rejects non-relative X/Y descriptors
+//      (DriverKit AppleUserHIDEventDriver is unavailable because kernelmanagerd crashes).
+//   3. Therefore, Tb375fcTouchHid publishes a standard external 3-button Mouse + Wheel descriptor
+//      (0x01/0x02 -> 0x01/0x01) with NO Built-In / DisplayIntegrated properties so hidd loads
+//      IOHIDNXEventTranslatorServiceFilter + IOHIDPointerScrollFilter on our attached
+//      IOHIDEventDriver. Live NT36532 multi-touch frames run through Nvt36532Protocol's verified
+//      pointer gesture engine (1-finger hover->click/drag, 2-finger scroll & right-click) and
+//      dispatch IOHIDEvent::absolutePointerEvent + IOHIDEventService::dispatchScrollWheelEvent
+//      directly into the live IOHIDEventDriver (same kernel event path as DriverKit
+//      IOUserHIDEventService::_DispatchAbsolutePointerEvent_Impl).
 #include <IOKit/IOBufferMemoryDescriptor.h>
-#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
+#include <kern/clock.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
@@ -15,6 +28,7 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/libkern.h>
+#include <pexpert/pexpert.h>
 #include <ptrauth.h>
 #include <stdint.h>
 #include <string.h>
@@ -26,77 +40,53 @@ namespace {
 
 constexpr uint16_t kMetaClassBaseDiversity = 0xcda1; /* "_ZTV15OSMetaClassBase" */
 /* Verified 26C5035r com.apple.iokit.IOHIDFamily unslid kernel VAs (prelink-kernel.macho). */
-constexpr uintptr_t kHidMetaClassVa = 0xfffffff00cc24958ULL; /* __ZN11IOHIDDevice10gMetaClassE */
-constexpr uintptr_t kHidVtableVa    = 0xfffffff0085ef6e0ULL; /* __ZTV11IOHIDDevice + 0x10 (slot 0) */
-constexpr uintptr_t kHidC2Va        = 0xfffffff00ab353f0ULL; /* __ZN11IOHIDDeviceC2EPK11OSMetaClass */
+constexpr uintptr_t kHidMetaClassVa         = 0xfffffff00cc24958ULL; /* __ZN11IOHIDDevice10gMetaClassE */
+constexpr uintptr_t kHidVtableVa            = 0xfffffff0085ef6e0ULL; /* __ZTV11IOHIDDevice + 0x10 (slot 0) */
+constexpr uintptr_t kHidC2Va                = 0xfffffff00ab353f0ULL; /* __ZN11IOHIDDeviceC2EPK11OSMetaClass */
+constexpr uintptr_t kHidAbsPtrEventVa       = 0xfffffff00ab65508ULL; /* __ZN10IOHIDEvent20absolutePointerEventEyiiijjj */
+constexpr uintptr_t kHidDrvDispatchEventVa  = 0xfffffff00ab61530ULL; /* __ZN16IOHIDEventDriver13dispatchEventEP10IOHIDEventj */
+constexpr uintptr_t kHidSvcDispatchScrollVa = 0xfffffff00ab580f4ULL; /* __ZN17IOHIDEventService24dispatchScrollWheelEventEyiiij */
+constexpr uintptr_t kHidSvcDispatchRelPtrVa = 0xfffffff00ab57f98ULL; /* __ZN17IOHIDEventService28dispatchRelativePointerEventEyiijj */
 
-/* Matches NativeLegacyDisplay::containerID() ("builtin-display-container" FNV-1a UUID v5)
- * so macOS CoreDisplay / WindowServer maps our absolute 0..32767 digitizer 1:1 onto the
- * built-in 2944x1840 display panel. */
-static void tb375fc_macos_display_container_uuid(char out[37]) {
-    uint64_t seed = 0;
-    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
-        OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
-        if (id && id->getLength() >= sizeof(seed)) {
-            memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
-        }
-        chosen->release();
-    }
-    static const char label[] = "builtin-display-container";
-    uint8_t u[16];
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ull;
-    for (unsigned half = 0; half < 2u; ++half) {
-        for (const char *c = label; *c; ++c) h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
-        h = (h ^ half) * 0x100000001b3ull;
-        for (unsigned i = 0; i < 8u; ++i) u[half * 8u + i] = (uint8_t)(h >> (8u * i));
-    }
-    u[6] = (uint8_t)((u[6] & 0x0fu) | 0x50u);
-    u[8] = (uint8_t)((u[8] & 0x3fu) | 0x80u);
-    static const char hex[] = "0123456789ABCDEF";
-    unsigned pos = 0;
-    for (unsigned i = 0; i < 16u; ++i) {
-        if (i == 4u || i == 6u || i == 8u || i == 10u) out[pos++] = '-';
-        out[pos++] = hex[(u[i] >> 4) & 0xfu];
-        out[pos++] = hex[u[i] & 0xfu];
-    }
-    out[pos] = '\0';
-}
+typedef OSObject *(*AbsPtrEventFn)(uint64_t ts, int32_t xFixed, int32_t yFixed, int32_t zFixed,
+                                   uint32_t buttonState, uint32_t prevButtonState, uint32_t options);
+typedef void (*DrvDispatchEventFn)(void *drv, OSObject *event, uint32_t options);
+typedef void (*SvcDispatchScrollFn)(void *svc, uint64_t ts, int32_t dy, int32_t dx, int32_t dz, uint32_t options);
+typedef void (*SvcDispatchRelPtrFn)(void *svc, uint64_t ts, int32_t dx, int32_t dy, uint32_t buttonState, uint32_t options);
 
-/* Native Apple Digitizer (0x0D/0x01) -> Stylus (0x0D/0x20) report descriptor (65 bytes),
- * parsed natively by prelinked com.apple.iokit.IOHIDFamily IOHIDEventDriver::parseDigitizerElement
- * and translated by macOS WindowServer / IOHIDNXEventTranslator into 1:1 absolute cursor + click. */
-static const uint8_t kTouchPointerReportDescriptor[] = {
-    0x05, 0x0D, 0x09, 0x01, 0xA1, 0x01,                 /* Usage Page (Digitizer), Usage (Digitizer), App Coll */
-    0x09, 0x20, 0xA1, 0x00,                             /*   Usage (Stylus), Physical Coll                     */
-    0x85, 0x01,                                         /*   Report ID (1)                                     */
-    0x09, 0x32, 0x09, 0x42,                             /*   Usage (In Range) b0, Usage (Tip Switch) b1        */
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,
-    0x75, 0x06, 0x95, 0x01, 0x81, 0x03,                 /*   6-bit padding                                     */
-    0x05, 0x01, 0x09, 0x30, 0x09, 0x31,                 /*   Generic Desktop X, Y (0..32767, 16-bit absolute)  */
-    0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
-    0x05, 0x0D, 0x09, 0x30,                             /*   Digitizer Tip Pressure (0..16383, 16-bit)         */
-    0x26, 0xFF, 0x3F, 0x95, 0x01, 0x81, 0x02,
-    0x09, 0x3D, 0x09, 0x3E,                             /*   X Tilt, Y Tilt (-60..+60 deg, 16-bit signed)      */
-    0x15, 0xC4, 0x25, 0x3C, 0x35, 0xC4, 0x45, 0x3C,
-    0x65, 0x14, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
-    0x05, 0x01, 0x09, 0x32,                             /*   Generic Desktop Z (0..1 hover height, 8-bit)      */
-    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01,
-    0x65, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
-    0xC0, 0xC0
+/* Standard 50-byte USB 3-Button Mouse + Wheel HID Report Descriptor (0x01/0x02 -> 0x01/0x01).
+ * Parsed natively by prelinked IOHIDEventDriver::parseRelativeElement + parseScrollElement
+ * so hidd classifies the service as a macOS Mouse (primaryUsagePage=0x1, primaryUsage=0x2)
+ * and loads IOHIDNXEventTranslatorServiceFilter + IOHIDPointerScrollFilter. */
+static const uint8_t kTouchMouseReportDescriptor[] = {
+    0x05, 0x01,        /* Usage Page (Generic Desktop)           */
+    0x09, 0x02,        /* Usage (Mouse)                          */
+    0xA1, 0x01,        /* Collection (Application)               */
+    0x09, 0x01,        /*   Usage (Pointer)                      */
+    0xA1, 0x00,        /*   Collection (Physical)                */
+    0x05, 0x09,        /*     Usage Page (Buttons)               */
+    0x19, 0x01,        /*     Usage Minimum (Button 1)           */
+    0x29, 0x03,        /*     Usage Maximum (Button 3)           */
+    0x15, 0x00,        /*     Logical Minimum (0)                */
+    0x25, 0x01,        /*     Logical Maximum (1)                */
+    0x95, 0x03,        /*     Report Count (3)                   */
+    0x75, 0x01,        /*     Report Size (1)                    */
+    0x81, 0x02,        /*     Input (Data, Var, Abs)             */
+    0x95, 0x01,        /*     Report Count (1)                   */
+    0x75, 0x05,        /*     Report Size (5)                    */
+    0x81, 0x01,        /*     Input (Const)                      */
+    0x05, 0x01,        /*     Usage Page (Generic Desktop)       */
+    0x09, 0x30,        /*     Usage (X)                          */
+    0x09, 0x31,        /*     Usage (Y)                          */
+    0x09, 0x38,        /*     Usage (Wheel)                      */
+    0x15, 0x81,        /*     Logical Minimum (-127)             */
+    0x25, 0x7F,        /*     Logical Maximum (127)              */
+    0x75, 0x08,        /*     Report Size (8)                    */
+    0x95, 0x03,        /*     Report Count (3)                   */
+    0x81, 0x06,        /*     Input (Data, Var, Rel)             */
+    0xC0,              /*   End Collection                       */
+    0xC0               /* End Collection                         */
 };
-
-struct __attribute__((packed)) DigitizerPointerReport13 {
-    uint8_t  report_id; /* always 1 */
-    uint8_t  flags;     /* bit0=InRange(0x32), bit1=TipSwitch(0x42) */
-    uint16_t x;         /* 0..32767 */
-    uint16_t y;         /* 0..32767 */
-    uint16_t pressure;  /* 0..16383 */
-    int16_t  tilt_x;    /* 0 */
-    int16_t  tilt_y;    /* 0 */
-    uint8_t  z;         /* 1 when hovering, 0 when touching/out */
-};
-static_assert(sizeof(DigitizerPointerReport13) == 13, "Digitizer HID report must be 13 bytes");
 
 class Tb375fcTouchMetaClass final : public OSMetaClass {
 public:
@@ -110,14 +100,51 @@ alignas(Tb375fcTouchMetaClass) static unsigned char gTouchMetaStorage[sizeof(Tb3
 static const OSMetaClass *gTouchMeta = nullptr;
 static uint64_t gAdoptedHidVtable[TB710FU_HID_VTABLE_SLOTS];
 static IOService *gTouchHidDevice = nullptr;
-static uint16_t gLastX = 1472;
-static uint16_t gLastY = 920;
-static uint16_t gPrevMask = 0;
+static IOService *gTouchEventDriver = nullptr;
+
+static AbsPtrEventFn       gAbsPtrEventFn       = nullptr;
+static DrvDispatchEventFn  gDrvDispatchEventFn  = nullptr;
+static SvcDispatchScrollFn gSvcDispatchScrollFn = nullptr;
+static SvcDispatchRelPtrFn gSvcDispatchRelPtrFn = nullptr;
+
+static nvt_pointer_state_t gPtrState = {};
+static bool                gPtrStateInited = false;
+static uint64_t            gDownSentMs = 0ULL;
+static uint32_t            gPrevDispatchedButtons = 0u;
+static uint32_t            gUseRelativeFallback = 0u;
+static bool                gHasRelLastPos = false;
+static int32_t             gRelLastX = 1472;
+static int32_t             gRelLastY = 920;
 
 static bool is_kernel_pointer(const void *p)
 {
     uintptr_t addr = (uintptr_t)p;
     return (addr >> 48) == 0xffffull && (addr & 3u) == 0;
+}
+
+static void *resolve_bti_fn(uintptr_t unslidVa, uintptr_t slide, const char *label)
+{
+    const uintptr_t addr = unslidVa + slide;
+    if (!is_kernel_pointer((const void *)addr)) {
+        IOLog("Tb375fcTouchHidMacos: bad VA for %s (%p)\n", label, (void *)addr);
+        return nullptr;
+    }
+    uint32_t insn = 0;
+    memcpy(&insn, (const void *)addr, sizeof(insn));
+    if (insn != 0xd503245fu) {
+        IOLog("Tb375fcTouchHidMacos: %s prologue 0x%08x != bti c at %p\n",
+              label, insn, (void *)addr);
+        return nullptr;
+    }
+    return ptrauth_sign_unauthenticated((void *)addr, ptrauth_key_function_pointer, 0);
+}
+
+static uint64_t now_uptime_ms(void)
+{
+    uint64_t abs_t = 0, ns = 0;
+    clock_get_uptime(&abs_t);
+    absolutetime_to_nanoseconds(abs_t, &ns);
+    return ns / 1000000ULL;
 }
 
 static const OSMetaClass *hid_get_meta_class(const void *self)
@@ -131,7 +158,7 @@ static IOReturn hid_new_report_descriptor(const void *self, IOMemoryDescriptor *
     (void)self;
     if (!descriptor) return kIOReturnBadArgument;
     IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withBytes(
-        kTouchPointerReportDescriptor, sizeof(kTouchPointerReportDescriptor), kIODirectionNone);
+        kTouchMouseReportDescriptor, sizeof(kTouchMouseReportDescriptor), kIODirectionNone);
     if (!buf) return kIOReturnNoMemory;
     *descriptor = buf;
     return kIOReturnSuccess;
@@ -145,43 +172,57 @@ static void install_hid_override(uint64_t *table, unsigned slot, void *fn)
         ptrauth_blend_discriminator(&table[slot], tb710fu_hid_slot_diversity[slot]));
 }
 
-static IOReturn call_handle_report(IOService *dev, IOMemoryDescriptor *report)
+static IOReturn dispatch_pointer_report(const nvt_hid_pointer_report_t *rep)
 {
-    typedef IOReturn (*HandleReportFn)(void *, IOMemoryDescriptor *, uint32_t, uint32_t);
-    const unsigned slot = TB710FU_HID_SLOT_HANDLE_REPORT;
-    void *fn = ptrauth_auth_and_resign(
-        (void *)(uintptr_t)gAdoptedHidVtable[slot],
-        ptrauth_key_function_pointer,
-        ptrauth_blend_discriminator((void *)&gAdoptedHidVtable[slot], tb710fu_hid_slot_diversity[slot]),
-        ptrauth_key_function_pointer, 0);
-    return reinterpret_cast<HandleReportFn>(fn)(dev, report, 0 /* kIOHIDReportTypeInput */, 0);
-}
+    if (!rep) return kIOReturnBadArgument;
+    IOService *drv = gTouchEventDriver;
+    if (!drv) return kIOReturnNotReady;
 
-static IOReturn send_digitizer_report(bool inRange, bool tipDown, uint16_t x, uint16_t y)
-{
-    if (!gTouchHidDevice) return kIOReturnNotReady;
+    uint64_t ts = 0;
+    clock_get_uptime(&ts);
+
+    if (rep->wheel != 0) {
+        if (!gSvcDispatchScrollFn) return kIOReturnUnsupported;
+        gSvcDispatchScrollFn(drv, ts, (int32_t)rep->wheel, 0, 0, 0u);
+        return kIOReturnSuccess;
+    }
+
+    uint32_t x = rep->x;
+    uint32_t y = rep->y;
     if (x > 2943u) x = 2943u;
     if (y > 1839u) y = 1839u;
-    gLastX = x;
-    gLastY = y;
-    const uint16_t sx = (uint16_t)(((uint32_t)x * 32767u) / 2943u);
-    const uint16_t sy = (uint16_t)(((uint32_t)y * 32767u) / 1839u);
-    const uint8_t flags = (uint8_t)((inRange ? 0x01u : 0x00u) | (tipDown ? 0x02u : 0x00u));
-    DigitizerPointerReport13 rep = {
-        1u,
-        flags,
-        sx,
-        sy,
-        tipDown ? (uint16_t)8192u : (uint16_t)0u,
-        0,
-        0,
-        (inRange && !tipDown) ? (uint8_t)1u : (uint8_t)0u
-    };
-    IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::withBytes(&rep, sizeof(rep), kIODirectionNone);
-    if (!desc) return kIOReturnNoMemory;
-    IOReturn rc = call_handle_report(gTouchHidDevice, desc);
-    desc->release();
-    return rc;
+    const uint32_t buttons = rep->buttons;
+
+    if (gUseRelativeFallback != 0u && gSvcDispatchRelPtrFn) {
+        int32_t dx = 0, dy = 0;
+        if (gHasRelLastPos) {
+            dx = (int32_t)x - gRelLastX;
+            dy = (int32_t)y - gRelLastY;
+        }
+        gRelLastX = (int32_t)x;
+        gRelLastY = (int32_t)y;
+        gHasRelLastPos = true;
+        gSvcDispatchRelPtrFn(drv, ts, dx, dy, buttons, 0x100u /* kIOHIDEventOptionNotAccelerated */);
+        gPrevDispatchedButtons = buttons;
+        return kIOReturnSuccess;
+    }
+
+    if (!gAbsPtrEventFn || !gDrvDispatchEventFn) return kIOReturnUnsupported;
+
+    /* Normalized 16.16 fixed-point [0.0, 1.0] matching IOHIDEvent::absolutePointerEvent().
+     * Pass kIOHIDEventOptionNotAccelerated (0x100) — identical to DriverKit
+     * IOHIDEventService::_DispatchAbsolutePointerEvent_Impl(..., accelerate=false) —
+     * while supplying previousButtonState in x5 so both press and release button children
+     * are emitted cleanly (avoiding the missing-z arg bug in legacy dispatchAbsolutePointerEvent). */
+    const int32_t fx = (int32_t)(((uint64_t)x << 16) / 2943u);
+    const int32_t fy = (int32_t)(((uint64_t)y << 16) / 1839u);
+    const uint32_t prevBtns = gPrevDispatchedButtons;
+    OSObject *ev = gAbsPtrEventFn(ts, fx, fy, 0, buttons, prevBtns, 0x100u);
+    if (!ev) return kIOReturnNoMemory;
+    gPrevDispatchedButtons = buttons;
+    gDrvDispatchEventFn(drv, ev, 0u);
+    ev->release();
+    return kIOReturnSuccess;
 }
 
 }  // namespace
@@ -226,8 +267,6 @@ IOService *tb375fc_touch_hid_allocate(void)
         return nullptr;
     }
 
-    /* IOHIDDevice is abstract (hidMeta->alloc() returns nullptr). Adopt its live slid
-     * vtable + C2 base constructor using the exact 26C5035r pattern proven in Tb375fcEthernet. */
     const uintptr_t metaAddr = (uintptr_t)hidMeta;
     const uintptr_t slide = metaAddr - kHidMetaClassVa;
     if ((slide & 0x3fffULL) != 0ULL) {
@@ -252,6 +291,12 @@ IOService *tb375fc_touch_hid_allocate(void)
               c2Prologue, (void *)c2Addr);
         return nullptr;
     }
+
+    gAbsPtrEventFn       = reinterpret_cast<AbsPtrEventFn>(resolve_bti_fn(kHidAbsPtrEventVa, slide, "absolutePointerEvent"));
+    gDrvDispatchEventFn  = reinterpret_cast<DrvDispatchEventFn>(resolve_bti_fn(kHidDrvDispatchEventVa, slide, "IOHIDEventDriver::dispatchEvent"));
+    gSvcDispatchScrollFn = reinterpret_cast<SvcDispatchScrollFn>(resolve_bti_fn(kHidSvcDispatchScrollVa, slide, "dispatchScrollWheelEvent"));
+    gSvcDispatchRelPtrFn = reinterpret_cast<SvcDispatchRelPtrFn>(resolve_bti_fn(kHidSvcDispatchRelPtrVa, slide, "dispatchRelativePointerEvent"));
+    (void)PE_parse_boot_argn("touch-rel", &gUseRelativeFallback, sizeof(gUseRelativeFallback));
 
     const volatile uint64_t *liveVtable = (const volatile uint64_t *)liveVtableAddr;
     for (unsigned i = 0; i < TB710FU_HID_VTABLE_SLOTS; ++i) {
@@ -295,61 +340,104 @@ IOService *tb375fc_touch_hid_allocate(void)
 
     IOService *dev = reinterpret_cast<IOService *>(rawObj);
     gTouchHidDevice = dev;
-    IOLog("Tb375fcTouchHidMacos: allocated & adopted %u IOHIDDevice slots (size=0x%x slide=0x%llx)\n",
-          TB710FU_HID_VTABLE_SLOTS, hidMeta->getClassSize(), (unsigned long long)slide);
+    nvt_pointer_init(&gPtrState);
+    gPtrStateInited = true;
+    gDownSentMs = 0ULL;
+    gPrevDispatchedButtons = 0u;
+    IOLog("Tb375fcTouchHidMacos: allocated & adopted %u IOHIDDevice slots (size=0x%x slide=0x%llx abs=%d disp=%d scr=%d rel=%u)\n",
+          TB710FU_HID_VTABLE_SLOTS, hidMeta->getClassSize(), (unsigned long long)slide,
+          gAbsPtrEventFn ? 1 : 0, gDrvDispatchEventFn ? 1 : 0,
+          gSvcDispatchScrollFn ? 1 : 0, gUseRelativeFallback);
     return dev;
 }
 
 void tb375fc_touch_hid_post_init(IOService *dev)
 {
+    /* Deliberately do NOT attach Built-In, DisplayIntegrated, or ContainerID on macOS:
+     * those properties cause hidd/BackBoard to route the device into BKDirectTouchState
+     * instead of macOS desktop mouse pointer translation. */
     if (!dev) return;
-    char cid[37] = {};
-    tb375fc_macos_display_container_uuid(cid);
-    dev->setProperty("ContainerID", cid);
-    dev->setProperty("DisplayIntegrated", kOSBooleanTrue);
-    IOLog("Tb375fcTouchHidMacos: bound ContainerID=%s DisplayIntegrated=true\n", cid);
+    IOLog("Tb375fcTouchHidMacos: external USB Mouse mode (0x01/0x02, no DisplayIntegrated)\n");
+}
+
+uint32_t tb375fc_touch_hid_is_ready(void)
+{
+    IOService *drv = gTouchEventDriver;
+    if (!drv) return 0u;
+    /* IOHIDEventService::_readyForInputReports is at offset +0xb8 bit 0 (verified 26C5035r). */
+    const uint8_t flags = *reinterpret_cast<const volatile uint8_t *>(
+        reinterpret_cast<const uint8_t *>(drv) + 0xb8u);
+    return (flags & 1u) ? 1u : 0u;
 }
 
 IOReturn tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active_mask_out)
 {
+    if (!gPtrStateInited) {
+        nvt_pointer_init(&gPtrState);
+        gPtrStateInited = true;
+    }
     uint16_t mask = 0;
-    const nvt_contact_t *primary = nullptr;
     if (frame) {
-        for (unsigned i = 0; i < NVT_MAX_SLOTS; ++i) {
-            if (frame->contacts[i].active) {
-                mask |= (uint16_t)(1u << i);
-                if (!primary) primary = &frame->contacts[i];
+        for (unsigned i = 0; i < frame->contact_count && i < NVT_MAX_SLOTS; ++i) {
+            if (frame->contacts[i].active && frame->contacts[i].slot_id < NVT_MAX_SLOTS) {
+                mask |= (uint16_t)(1u << frame->contacts[i].slot_id);
             }
         }
     }
     if (active_mask_out) *active_mask_out = mask;
-    const uint16_t prev = gPrevMask;
-    gPrevMask = mask;
-    if (primary) {
-        /* On initial contact, send InRange hover at exact target first so macOS moves cursor
-         * to (x, y) before asserting TipSwitch (left-button down). */
-        if (prev == 0u) {
-            (void)send_digitizer_report(true, false, primary->disp_x, primary->disp_y);
+    if (!frame) return kIOReturnBadArgument;
+
+    if (!gTouchEventDriver) {
+        bool found = false;
+        tb375fc_touch_hid_inspect_tree(&found);
+        if (!gTouchEventDriver) return kIOReturnNotReady;
+    }
+
+    const uint8_t prev_btn = gPtrState.last_buttons;
+    nvt_hid_pointer_report_t reps[2];
+    const int nrep = nvt_pointer_update(&gPtrState, frame, now_uptime_ms(), reps);
+    if (nrep <= 0) return kIOReturnSuccess;
+
+    if (nrep == 2) {
+        /* Space paired reports (hover->leftDown or rightDown->rightUp) by 12ms so
+         * WindowServer / AppKit processes cursor hover on a distinct frame before click. */
+        IOReturn rc0 = dispatch_pointer_report(&reps[0]);
+        IOSleep(12);
+        IOReturn rc1 = dispatch_pointer_report(&reps[1]);
+        if (reps[1].buttons == 0x01u) {
+            gDownSentMs = now_uptime_ms();
         }
-        return send_digitizer_report(true, true, primary->disp_x, primary->disp_y);
+        return (rc1 == kIOReturnSuccess) ? rc0 : rc1;
     }
-    if (prev != 0u) {
-        (void)send_digitizer_report(true, false, gLastX, gLastY);
-        return send_digitizer_report(false, false, gLastX, gLastY);
+
+    /* Guarantee >= 32ms minimum hold on quick single taps before releasing left button. */
+    if (prev_btn == 0x01u && reps[0].buttons == 0x00u && gDownSentMs != 0ULL) {
+        uint64_t now_t = now_uptime_ms();
+        if (now_t >= gDownSentMs && (now_t - gDownSentMs) < 32u) {
+            IOSleep(static_cast<uint32_t>(32u - (now_t - gDownSentMs)));
+        }
+        gDownSentMs = 0ULL;
     }
-    return kIOReturnSuccess;
+    return dispatch_pointer_report(&reps[0]);
 }
 
 IOReturn tb375fc_touch_hid_release_all(void)
 {
-    gPrevMask = 0;
-    (void)send_digitizer_report(true, false, gLastX, gLastY);
-    return send_digitizer_report(false, false, gLastX, gLastY);
+    IOReturn rc = kIOReturnSuccess;
+    if (gPtrStateInited && (gPtrState.last_buttons != 0u || gPrevDispatchedButtons != 0u)) {
+        nvt_hid_pointer_report_t rel = { 0x00u, gPtrState.last_x, gPtrState.last_y, 0 };
+        rc = dispatch_pointer_report(&rel);
+    }
+    nvt_pointer_init(&gPtrState);
+    gPtrStateInited = true;
+    gDownSentMs = 0ULL;
+    gHasRelLastPos = false;
+    return rc;
 }
 
 void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out)
 {
-    if (event_svc_found_out) *event_svc_found_out = false;
+    if (event_svc_found_out) *event_svc_found_out = (gTouchEventDriver != nullptr);
     if (!gTouchHidDevice) return;
     static bool sEventDriverAttempted = false;
     OSIterator *c_it = gTouchHidDevice->getChildIterator(gIOServicePlane);
@@ -361,37 +449,42 @@ void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out)
         if (g_it) {
             while (IORegistryEntry *esvc = OSDynamicCast(IORegistryEntry, g_it->getNextObject())) {
                 const char *ecls = esvc->getMetaClass() ? esvc->getMetaClass()->getClassName() : "?";
-                IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s\n", icls, ecls);
+                IOService *esvcSvc = OSDynamicCast(IOService, esvc);
+                if (!gTouchEventDriver && esvcSvc && strcmp(ecls, "IOHIDEventDriver") == 0) {
+                    esvcSvc->retain();
+                    gTouchEventDriver = esvcSvc;
+                }
+                IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s drv=%p\n",
+                      icls, ecls, (void *)gTouchEventDriver);
                 foundChild = true;
                 if (event_svc_found_out) *event_svc_found_out = true;
             }
             g_it->release();
         }
-        /* macOS 27 kernelcache omits IOHIDEventDriver's generic Digitizer/Pointer IOKitPersonalities
+        /* macOS 27 kernelcache omits IOHIDEventDriver's generic Mouse IOKitPersonalities
          * (moved to DriverKit, which depends on kernelmanagerd). Prelinked com.apple.iokit.IOHIDFamily
-         * still ships concrete IOHIDEventDriver::alloc(), so instantiate and bind it directly! */
+         * still ships concrete IOHIDEventDriver::alloc(), so instantiate and bind it directly
+         * WITHOUT Built-In/DisplayIntegrated so hidd treats it as an external macOS Mouse! */
         if (!foundChild && !sEventDriverAttempted && strcmp(icls, "IOHIDInterface") == 0) {
             sEventDriverAttempted = true;
             IOService *ifaceSvc = OSDynamicCast(IOService, iface);
             OSObject *rawDrv = OSMetaClass::allocClassWithName("IOHIDEventDriver");
             IOService *drv = OSDynamicCast(IOService, rawDrv);
             if (ifaceSvc && drv) {
-                OSDictionary *dprops = OSDictionary::withCapacity(4);
-                if (dprops) {
-                    dprops->setObject("Built-In", kOSBooleanTrue);
-                    dprops->setObject("DisplayIntegrated", kOSBooleanTrue);
-                }
+                OSDictionary *dprops = OSDictionary::withCapacity(2);
                 bool inited = dprops && drv->init(dprops);
                 if (dprops) dprops->release();
                 bool attached = inited && drv->attach(ifaceSvc);
                 bool started = attached && drv->start(ifaceSvc);
                 if (started) {
+                    drv->retain();
+                    gTouchEventDriver = drv;
                     drv->registerService();
-                    IOLog("Tb375fcTouchHidMacos: attached IOHIDEventDriver=%p to IOHIDInterface=%p (OK)\n",
+                    IOLog("Tb375fcTouchHidMacos: attached Mouse IOHIDEventDriver=%p to IOHIDInterface=%p (OK)\n",
                           (void *)drv, (void *)ifaceSvc);
                     if (event_svc_found_out) *event_svc_found_out = true;
                 } else {
-                    IOLog("Tb375fcTouchHidMacos: IOHIDEventDriver init=%d attach=%d start=%d FAILED\n",
+                    IOLog("Tb375fcTouchHidMacos: Mouse IOHIDEventDriver init=%d attach=%d start=%d FAILED\n",
                           (int)inited, (int)attached, (int)started);
                     if (attached) drv->detach(ifaceSvc);
                 }
@@ -406,7 +499,7 @@ void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out)
     c_it->release();
 }
 
-/* Stylus stubs for macOS v2 (touch pointer first) */
+/* Stylus stubs for macOS (touch pointer first) */
 IOService *tb375fc_stylus_hid_allocate(void) { return nullptr; }
 IOReturn tb375fc_stylus_hid_send(const nvt_stylus_t *st, nvt_rotation_t rot, bool *in_range_out)
 {

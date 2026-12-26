@@ -402,11 +402,43 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     dcache_call = 'flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);'
     if text.count(dcache_call) != 1:
         raise SystemExit('NativeLegacyDisplay.cpp flush_dcache64 call changed')
-    text = text.replace(
-        dcache_call,
-        'tb375fc_mali_wait_ws_idle(40000u);\n        ' + dcache_call,
-        1,
+    pixel_telemetry = (
+        'tb375fc_mali_wait_ws_idle(40000u);\n'
+        '        ' + dcache_call + '\n'
+        '        {\n'
+        '            static uint32_t s_blit_seq=0;\n'
+        '            uint32_t bseq=++s_blit_seq;\n'
+        '            if(bseq<=16u || (bseq%60u)==0u) {\n'
+        '                const uint8_t *sb=reinterpret_cast<const uint8_t *>(source->getVirtualAddress());\n'
+        '                uint32_t px0=0,menu=0,mid=0,rgb=0,nz_a=0;\n'
+        '                if(!half && source->getLength()>=4u && sourceStride>=4u) {\n'
+        '                    const uint32_t sw=(uint32_t)((surfW>0 && surfW<width)?surfW:(width?width:1u));\n'
+        '                    const uint32_t sh=(uint32_t)((surfH>0 && surfH<height)?surfH:(height?height:1u));\n'
+        '                    uint64_t o0=0;\n'
+        '                    uint64_t om=(uint64_t)(sh>16u?16u:0u)*sourceStride+(uint64_t)(sw/2u)*4u;\n'
+        '                    uint64_t oc=(uint64_t)(sh/2u)*sourceStride+(uint64_t)(sw/2u)*4u;\n'
+        '                    if(o0+4u<=source->getLength()) memcpy(&px0,sb+o0,4u);\n'
+        '                    if(om+4u<=source->getLength()) memcpy(&menu,sb+om,4u);\n'
+        '                    if(oc+4u<=source->getLength()) memcpy(&mid,sb+oc,4u);\n'
+        '                    for(uint32_t gy=0;gy<16u;++gy) {\n'
+        '                        uint32_t sy=(uint32_t)(((uint64_t)gy*sh)/16u);\n'
+        '                        for(uint32_t gx=0;gx<16u;++gx) {\n'
+        '                            uint32_t sx=(uint32_t)(((uint64_t)gx*sw)/16u);\n'
+        '                            uint64_t off=(uint64_t)sy*sourceStride+(uint64_t)sx*4u;\n'
+        '                            if(off+4u<=source->getLength()) {\n'
+        '                                uint32_t pv=0;memcpy(&pv,sb+off,4u);\n'
+        '                                if((pv&0x00ffffffu)!=0u) ++rgb;\n'
+        '                                if((pv&0xff000000u)!=0u) ++nz_a;\n'
+        '                            }\n'
+        '                        }\n'
+        '                    }\n'
+        '                }\n'
+        '                IOLog("TB375FC GopDisplay: blit #%u (%ux%u fmt=0x%x str=%llu half=%u full=%u) raw px0=0x%08x menu=0x%08x mid=0x%08x rgb=%u/256 a=%u/256\\n",\n'
+        '                      bseq,width,height,format,(unsigned long long)sourceStride,(unsigned)half,(unsigned)nativeFull,px0,menu,mid,rgb,nz_a);\n'
+        '            }\n'
+        '        }'
     )
+    text = text.replace(dcache_call, pixel_telemetry, 1)
 
     # On macOS 27.3 (26C5035r), IODisplay is abstract (alloc() returns NULL); fall back to concrete AppleDisplay.
     iodisp_alloc = 'OSObject *object=(loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError)?OSMetaClass::allocClassWithName("IODisplay"):nullptr;'
@@ -421,6 +453,53 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         '        }',
         1,
     )
+    return text
+
+
+def transform_request_header(source):
+    """Force alpha=0xFF on all BGRA/BGRX scanout writes for MT6897 DISP_OVL.
+
+    MT6897 DISP_OVL leaves per-pixel alpha blending enabled (AEN=1) over black.
+    macOS WindowServer renders opaque desktop IOSurfaces with alpha=0x00 (BGRX)
+    and only stamps alpha=0xFF on the software cursor — causing a black screen
+    with only a crisp white cursor unless destination alpha is forced to 0xFF.
+    """
+    text = source.read_text()
+    replacements = (
+        (
+            'for (uint32_t column=0;column<width;++column)out[column]=value;',
+            'for (uint32_t column=0;column<width;++column)out[column]=value|0xff000000U;',
+        ),
+        (
+            'out64[column/2]=a;out64[column/2+1]=b;out64[column/2+2]=c;out64[column/2+3]=d;',
+            'out64[column/2]=a|0xff000000ff000000ULL;out64[column/2+1]=b|0xff000000ff000000ULL;'
+            'out64[column/2+2]=c|0xff000000ff000000ULL;out64[column/2+3]=d|0xff000000ff000000ULL;',
+        ),
+        (
+            'out[column]=value;\n        }\n    }\n    return 1;\n}',
+            'out[column]=value|0xff000000U;\n        }\n    }\n    return 1;\n}',
+        ),
+        (
+            'for (unsigned i=0;i<8;++i){out[w+i]=v[i];old[w+i]=v[i];}',
+            'for (unsigned i=0;i<8;++i){out[w+i]=v[i]|0xff000000ff000000ULL;old[w+i]=v[i];}',
+        ),
+        (
+            'out[w]=v;old[w]=v;stored+=8;',
+            'out[w]=v|0xff000000ff000000ULL;old[w]=v;stored+=8;',
+        ),
+        (
+            'const uint32_t dstEndX=dstX+dstRect[2], dstEndY=dstY+dstRect[3];',
+            'const uint32_t dstEndX=dstX+dstRect[2], dstEndY=dstY+dstRect[3];\n    fill|=0xff000000U;',
+        ),
+        (
+            '__builtin_memcpy(&value,in+(uint64_t)sx*4,4);\n                out[dx]=value;',
+            '__builtin_memcpy(&value,in+(uint64_t)sx*4,4);\n                out[dx]=value|0xff000000U;',
+        ),
+    )
+    for old, new in replacements:
+        if text.count(old) != 1:
+            raise SystemExit(f'NativeLegacyRequest.h alpha-force anchor count={text.count(old)} != 1: {old!r}')
+        text = text.replace(old, new, 1)
     return text
 
 
@@ -455,6 +534,7 @@ def main():
     archive.unlink(missing_ok=True)
 
     generate_abi_header(output / 'OriginalLegacyFramebufferABI.h', abi)
+    (output / 'NativeLegacyRequest.h').write_text(transform_request_header(gop_dir / 'NativeLegacyRequest.h'))
     gen_display = output / DISPLAY_SOURCE
     gen_display.write_text(transform_display(gop_dir / DISPLAY_SOURCE))
 

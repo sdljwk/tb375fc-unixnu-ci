@@ -42,6 +42,7 @@ extern void       tb375fc_touch_hid_post_init(IOService *dev);
 extern IOReturn   tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active_mask_out);
 extern IOReturn   tb375fc_touch_hid_release_all(void);
 extern void       tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out);
+extern uint32_t   tb375fc_touch_hid_is_ready(void) __attribute__((weak));
 extern IOService *tb375fc_stylus_hid_allocate(void);
 extern IOService *tb375fc_stylus_mgmt_hid_allocate(uint32_t page, uint32_t usage);
 extern IOReturn   tb375fc_stylus_hid_send(const nvt_stylus_t *st, nvt_rotation_t rot, bool *in_range_out);
@@ -277,6 +278,15 @@ static bool registerHidDevice(bool *stylus_ok_out) {
     }
     props->release();
     hid->setName("Tb375fcTouchHid");
+#if defined(TB375FC_MACOS27)
+    hid->setProperty("Transport", "USB");
+    hid->setProperty("Manufacturer", "Novatek");
+    hid->setProperty("Product", "TB375FC Touch Mouse");
+    hid->setProperty("VendorID", 0x0603ULL, 32);
+    hid->setProperty("ProductID", 0x3653ULL, 32);
+    hid->setProperty("PrimaryUsagePage", 0x01ULL, 32);
+    hid->setProperty("PrimaryUsage", 0x02ULL, 32);
+#else
     hid->setProperty("Transport", "SPI");
     hid->setProperty("Manufacturer", "Novatek");
     hid->setProperty("Product", "TB375FC Touch Pointer");
@@ -286,6 +296,7 @@ static bool registerHidDevice(bool *stylus_ok_out) {
     hid->setProperty("PrimaryUsage", 0x01ULL, 32);
     hid->setProperty("Built-In", kOSBooleanTrue);
     hid->setProperty("DisplayIntegrated", kOSBooleanTrue);
+#endif
     tb375fc_touch_hid_post_init(hid);
 
     bool attached = hid->attach(root);
@@ -297,13 +308,25 @@ static bool registerHidDevice(bool *stylus_ok_out) {
         return false;
     }
     hid->registerService();
+#if defined(TB375FC_MACOS27)
+    IOLog("Tb375fcTouch: Tb375fcTouchHid PUBLISHED (2944x1840 macOS Mouse 0x01/0x02 -> Absolute Pointer)\n");
+#else
     IOLog("Tb375fcTouch: Tb375fcTouchHid PUBLISHED (2944x1840 Digitizer 0x0D/0x01 -> Stylus 0x20)\n");
+#endif
     {
         bool ev_now = false;
         tb375fc_touch_hid_inspect_tree(&ev_now);
+        if (!ev_now) {
+            IOSleep(50);
+            tb375fc_touch_hid_inspect_tree(&ev_now);
+        }
     }
 
+#if defined(TB375FC_MACOS27)
+    uint32_t stylus_en = 0u;
+#else
     uint32_t stylus_en = 1u;
+#endif
     (void)PE_parse_boot_argn("stylus", &stylus_en, sizeof(stylus_en));
     if (stylus_en != 0u) {
         OSReturn kr_pd = OSKextLoadKextWithIdentifier("com.apple.driver.ApplePencilDriver");
@@ -554,7 +577,7 @@ static void touchWorkerBody(void) {
     uint32_t hid_err_counter = 0;
     uint64_t last_spi_ms = 0;
     uint64_t next_stat_ms = now_uptime_ms() + 15000u;
-    uint64_t next_tree_ms = now_uptime_ms() + 3000u;
+    uint64_t next_tree_ms = now_uptime_ms() + 500u;
     uint32_t stat_prints = 0;
     uint32_t tree_checks = 0;
     bool event_svc_seen = false;
@@ -729,17 +752,18 @@ static void touchWorkerBody(void) {
         /* Watch IORegistry until AppleUserHIDEventService matches IOHIDInterface (after driverkitd activates). */
         if (hid_ok && (!event_svc_seen || (stylus_ok && !stylus_esvc_seen)) && tree_checks < 100u && loop_ms >= next_tree_ms) {
             ++tree_checks;
-            next_tree_ms = loop_ms + 3000u;
+            next_tree_ms = loop_ms + 500u;
             if (!event_svc_seen) tb375fc_touch_hid_inspect_tree(&event_svc_seen);
             if (stylus_ok && !stylus_esvc_seen) tb375fc_stylus_hid_inspect_tree(&stylus_esvc_seen);
         }
         if (loop_ms >= next_stat_ms) {
             ++stat_prints;
             next_stat_ms = loop_ms + ((stat_prints < 8u) ? 20000u : 60000u);
-            IOLog("Tb375fcTouch[stat]: eok=%u eint=%u spi=%u csum=%u hid_ok=%u hid_err=%u mask=0x%x esvc=%u | pen_hid=%u/%u pen_ir=%u pen_esvc=%u irq=%d\n",
+            const uint32_t hid_ready = (&tb375fc_touch_hid_is_ready != nullptr) ? tb375fc_touch_hid_is_ready() : 0u;
+            IOLog("Tb375fcTouch[stat]: eok=%u eint=%u spi=%u csum=%u hid_ok=%u hid_err=%u mask=0x%x esvc=%u ready=%u | pen_hid=%u/%u pen_ir=%u pen_esvc=%u irq=%d\n",
                   (unsigned)eint_ok, eint_hit_counter, spi_read_counter, csum_err_counter,
                   hid_sent_counter, hid_err_counter, (unsigned)active_mask,
-                  (unsigned)event_svc_seen, stylus_sent_counter, stylus_err_counter,
+                  (unsigned)event_svc_seen, hid_ready, stylus_sent_counter, stylus_err_counter,
                   (unsigned)stylus_in_range, (unsigned)stylus_esvc_seen, irq);
         }
 
