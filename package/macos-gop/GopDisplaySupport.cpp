@@ -1026,7 +1026,7 @@ extern "C" void native_legacy_transfer_observed(IOReturn status, const void *req
             gTransferOkLogged = true;
             printf("TB710FU GopDisplay: first transfer ok bytes=%llu request=%p transfers=%llu\n",
                    (unsigned long long)bytes, request, (unsigned long long)n);
-        } else if (n == 2 || n == 5 || n == 10 || n == 30 || n == 100) {
+        } else if (n == 2 || n == 5 || n == 10 || n == 30 || n == 60 || n == 100 || (n % 240) == 0) {
             printf("TB710FU GopDisplay: transfer #%llu ok bytes=%llu retires=%llu vsync=%llu/%llu\n",
                    (unsigned long long)n, (unsigned long long)bytes,
                    (unsigned long long)gRetirements,

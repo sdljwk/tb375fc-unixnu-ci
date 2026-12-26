@@ -10,6 +10,10 @@
 #include <mach/mach_time.h>
 #include <objc/runtime.h>
 #include <os/log.h>
+#include <mach/thread_act.h>
+#include <mach/thread_info.h>
+#include <pthread.h>
+#include <ptrauth.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -97,6 +101,96 @@ static uint64_t wsHostTicks(double seconds) {
     return (uint64_t)(seconds * 1e9 * base.denom / base.numer);
 }
 
+// v12: in-process spin sampler for WindowServer. v11 kernel log showed
+// "WindowServer[172] thread 1470 caught burning CPU" with the GPU idle and no further
+// swaps after the login transition. Every few seconds this samples all WindowServer
+// threads, and for any thread above 25% CPU suspends it briefly, copies pc/lr and a short
+// frame-pointer chain with vm_read_overwrite (no locks taken while it is stopped),
+// resumes it, then symbolizes with dladdr and logs through the Mali debug channel.
+static void wsSymbolize(uintptr_t pc, char *out, size_t n) {
+    pc = (uintptr_t)ptrauth_strip((void *)pc, ptrauth_key_function_pointer);
+    Dl_info info{};
+    if (pc && dladdr((void *)pc, &info) && info.dli_fname) {
+        const char *img = strrchr(info.dli_fname, '/');
+        img = img ? img + 1 : info.dli_fname;
+        if (info.dli_sname) {
+            snprintf(out, n, "%.20s+%lx(%.40s+%lx)", img, (unsigned long)(pc - (uintptr_t)info.dli_fbase),
+                     info.dli_sname, (unsigned long)(pc - (uintptr_t)info.dli_saddr));
+        } else {
+            snprintf(out, n, "%.20s+%lx", img, (unsigned long)(pc - (uintptr_t)info.dli_fbase));
+        }
+    } else {
+        snprintf(out, n, "0x%lx", (unsigned long)pc);
+    }
+}
+
+static void *wsSpinSampler(void *) {
+    pthread_setname_np("tb375fc.ws-spin-sampler");
+    unsigned spinLines = 0;
+    for (unsigned round = 0; round < 60u; ++round) {
+        sleep(round == 0 ? 5u : 5u);
+        thread_act_array_t threads = nullptr;
+        mach_msg_type_number_t count = 0;
+        if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) continue;
+        const thread_t self = mach_thread_self();
+        unsigned busy = 0, total = 0;
+        for (mach_msg_type_number_t i = 0; i < count; ++i) {
+            thread_extended_info_data_t ei{};
+            mach_msg_type_number_t c = THREAD_EXTENDED_INFO_COUNT;
+            if (threads[i] != self &&
+                thread_info(threads[i], THREAD_EXTENDED_INFO, (thread_info_t)&ei, &c) == KERN_SUCCESS) {
+                total += (unsigned)ei.pth_cpu_usage;
+                if (ei.pth_cpu_usage >= 250 && spinLines < 48u) {
+                    ++busy;
+                    thread_identifier_info_data_t ii{};
+                    c = THREAD_IDENTIFIER_INFO_COUNT;
+                    (void)thread_info(threads[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&ii, &c);
+                    for (unsigned s = 0; s < 2u && spinLines < 48u; ++s) {
+                        uintptr_t frames[8] = {};
+                        unsigned nf = 0;
+                        if (thread_suspend(threads[i]) == KERN_SUCCESS) {
+                            arm_thread_state64_t ts{};
+                            mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+                            if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t)&ts, &sc) == KERN_SUCCESS) {
+                                frames[nf++] = (uintptr_t)arm_thread_state64_get_pc(ts);
+                                frames[nf++] = (uintptr_t)arm_thread_state64_get_lr(ts);
+                                uintptr_t fp = (uintptr_t)arm_thread_state64_get_fp(ts);
+                                while (nf < 8u && fp && (fp & 0xf) == 0) {
+                                    uintptr_t pair[2] = {};
+                                    vm_size_t got = 0;
+                                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof(pair),
+                                                          (vm_address_t)pair, &got) != KERN_SUCCESS || got != sizeof(pair)) break;
+                                    if (pair[1]) frames[nf++] = pair[1];
+                                    if (pair[0] <= fp) break;
+                                    fp = pair[0];
+                                }
+                            }
+                            thread_resume(threads[i]);
+                        }
+                        char name[24] = {};
+                        memcpy(name, ei.pth_name, sizeof(name) - 1);
+                        maliKernelLog("[ws-spin] r=%u tid=%llu name=%.23s cpu=%u%% s=%u nf=%u", round,
+                                      (unsigned long long)ii.thread_id, name[0] ? name : "-",
+                                      (unsigned)ei.pth_cpu_usage / 10u, s, nf);
+                        for (unsigned f = 0; f < nf; ++f) {
+                            char sym[150];
+                            wsSymbolize(frames[f], sym, sizeof(sym));
+                            maliKernelLog("[ws-spin]  #%u %s", f, sym);
+                        }
+                        ++spinLines;
+                        usleep(3000);
+                    }
+                }
+            }
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        }
+        mach_port_deallocate(mach_task_self(), self);
+        vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(thread_t));
+        if (round < 40u) maliKernelLog("[ws-hb] r=%u threads=%u busy=%u cpu=%u%%", round, (unsigned)count, busy, total / 10u);
+    }
+    return nullptr;
+}
+
 } // namespace
 
 extern "C" void nativeMaliLogLine(const char *msg);
@@ -105,6 +199,9 @@ extern "C" void nativeMaliLogLine(const char *msg) {
 }
 
 __attribute__((constructor)) static void tb375fcMacos27CaEnvInit(void) {
+    // v12: boot-arg nm-afbc-swap=0 disables the per-swapchain AFBC shadow proxy (read lazily
+    // through getenv on first IOSurface import, i.e. after this constructor).
+    if (bootArgIsZero("nm-afbc-swap=")) setenv("NATIVE_METAL_DISABLE_AFBC_SWAP_SHADOW", "1", 1);
     setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 1);
     setenv("CA_DISPLAY_EDR_HEADROOM", "1", 1);
     setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
@@ -116,7 +213,17 @@ __attribute__((constructor)) static void tb375fcMacos27CaEnvInit(void) {
     const char *prog = getprogname();
     if (!prog || strcmp(prog, "WindowServer") != 0) return;
 
-    maliKernelLog("[nm-mali-v2] macos27 bundle ctor pid=%d proc=%s", (int)getpid(), prog);
+    maliKernelLog("[nm-mali-v2] macos27 bundle ctor pid=%d proc=%s afbcSwap=%s", (int)getpid(), prog,
+                  getenv("NATIVE_METAL_DISABLE_AFBC_SWAP_SHADOW") ? "off" : "on");
+
+    if (!bootArgIsZero("ws-spin=")) {
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, wsSpinSampler, nullptr) != 0) maliKernelLog("[ws-spin] sampler start failed");
+        pthread_attr_destroy(&attr);
+    }
 
     if (!bootArgIsZero("ca-triple-buffer=")) {
         auto setOption = reinterpret_cast<void (*)(unsigned, bool)>(dlsym(RTLD_DEFAULT, "CASetDebugOption"));
