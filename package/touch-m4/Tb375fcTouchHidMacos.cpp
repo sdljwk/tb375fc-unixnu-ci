@@ -3,10 +3,13 @@
 // Zero prelinked kext link symbols or hardcoded addresses: adopts the live IOHIDDevice
 // vtable at boot using the verified 334-slot 26C5035r diversity table.
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
@@ -27,54 +30,73 @@ constexpr uintptr_t kHidMetaClassVa = 0xfffffff00cc24958ULL; /* __ZN11IOHIDDevic
 constexpr uintptr_t kHidVtableVa    = 0xfffffff0085ef6e0ULL; /* __ZTV11IOHIDDevice + 0x10 (slot 0) */
 constexpr uintptr_t kHidC2Va        = 0xfffffff00ab353f0ULL; /* __ZN11IOHIDDeviceC2EPK11OSMetaClass */
 
-/* 5-byte HID Absolute Pointer / Mouse report descriptor (macOS IOHIDEventDriver):
- *   Byte 0:   Buttons (bit 0 = Left Click, bits 1..7 = pad)
- *   Bytes 1-2: Absolute X (0..2943, little-endian)
- *   Bytes 3-4: Absolute Y (0..1839, little-endian)
- */
+/* Matches NativeLegacyDisplay::containerID() ("builtin-display-container" FNV-1a UUID v5)
+ * so macOS CoreDisplay / WindowServer maps our absolute 0..32767 digitizer 1:1 onto the
+ * built-in 2944x1840 display panel. */
+static void tb375fc_macos_display_container_uuid(char out[37]) {
+    uint64_t seed = 0;
+    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
+        if (id && id->getLength() >= sizeof(seed)) {
+            memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+        }
+        chosen->release();
+    }
+    static const char label[] = "builtin-display-container";
+    uint8_t u[16];
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ull;
+    for (unsigned half = 0; half < 2u; ++half) {
+        for (const char *c = label; *c; ++c) h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+        h = (h ^ half) * 0x100000001b3ull;
+        for (unsigned i = 0; i < 8u; ++i) u[half * 8u + i] = (uint8_t)(h >> (8u * i));
+    }
+    u[6] = (uint8_t)((u[6] & 0x0fu) | 0x50u);
+    u[8] = (uint8_t)((u[8] & 0x3fu) | 0x80u);
+    static const char hex[] = "0123456789ABCDEF";
+    unsigned pos = 0;
+    for (unsigned i = 0; i < 16u; ++i) {
+        if (i == 4u || i == 6u || i == 8u || i == 10u) out[pos++] = '-';
+        out[pos++] = hex[(u[i] >> 4) & 0xfu];
+        out[pos++] = hex[u[i] & 0xfu];
+    }
+    out[pos] = '\0';
+}
+
+/* Native Apple Digitizer (0x0D/0x01) -> Stylus (0x0D/0x20) report descriptor (65 bytes),
+ * parsed natively by prelinked com.apple.iokit.IOHIDFamily IOHIDEventDriver::parseDigitizerElement
+ * and translated by macOS WindowServer / IOHIDNXEventTranslator into 1:1 absolute cursor + click. */
 static const uint8_t kTouchPointerReportDescriptor[] = {
-    0x05, 0x01,        // Usage Page (Generic Desktop)
-    0x09, 0x02,        // Usage (Mouse)
-    0xA1, 0x01,        // Collection (Application)
-    0x09, 0x01,        //   Usage (Pointer)
-    0xA1, 0x00,        //   Collection (Physical)
-    0x05, 0x09,        //     Usage Page (Button)
-    0x19, 0x01,        //     Usage Minimum (Button 1)
-    0x29, 0x03,        //     Usage Maximum (Button 3)
-    0x15, 0x00,        //     Logical Minimum (0)
-    0x25, 0x01,        //     Logical Maximum (1)
-    0x95, 0x03,        //     Report Count (3)
-    0x75, 0x01,        //     Report Size (1)
-    0x81, 0x02,        //     Input (Data, Variable, Absolute)
-    0x95, 0x01,        //     Report Count (1)
-    0x75, 0x05,        //     Report Size (5)
-    0x81, 0x03,        //     Input (Constant)
-    0x05, 0x01,        //     Usage Page (Generic Desktop)
-    0x09, 0x30,        //     Usage (X)
-    0x15, 0x00,        //     Logical Minimum (0)
-    0x26, 0x7F, 0x0B,  //     Logical Maximum (2943)
-    0x35, 0x00,        //     Physical Minimum (0)
-    0x46, 0x7F, 0x0B,  //     Physical Maximum (2943)
-    0x75, 0x10,        //     Report Size (16)
-    0x95, 0x01,        //     Report Count (1)
-    0x81, 0x02,        //     Input (Data, Variable, Absolute)
-    0x09, 0x31,        //     Usage (Y)
-    0x15, 0x00,        //     Logical Minimum (0)
-    0x26, 0x2F, 0x07,  //     Logical Maximum (1839)
-    0x35, 0x00,        //     Physical Minimum (0)
-    0x46, 0x2F, 0x07,  //     Physical Maximum (1839)
-    0x75, 0x10,        //     Report Size (16)
-    0x95, 0x01,        //     Report Count (1)
-    0x81, 0x02,        //     Input (Data, Variable, Absolute)
-    0xC0,              //   End Collection (Physical)
-    0xC0,              // End Collection (Application)
+    0x05, 0x0D, 0x09, 0x01, 0xA1, 0x01,                 /* Usage Page (Digitizer), Usage (Digitizer), App Coll */
+    0x09, 0x20, 0xA1, 0x00,                             /*   Usage (Stylus), Physical Coll                     */
+    0x85, 0x01,                                         /*   Report ID (1)                                     */
+    0x09, 0x32, 0x09, 0x42,                             /*   Usage (In Range) b0, Usage (Tip Switch) b1        */
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,
+    0x75, 0x06, 0x95, 0x01, 0x81, 0x03,                 /*   6-bit padding                                     */
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31,                 /*   Generic Desktop X, Y (0..32767, 16-bit absolute)  */
+    0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+    0x05, 0x0D, 0x09, 0x30,                             /*   Digitizer Tip Pressure (0..16383, 16-bit)         */
+    0x26, 0xFF, 0x3F, 0x95, 0x01, 0x81, 0x02,
+    0x09, 0x3D, 0x09, 0x3E,                             /*   X Tilt, Y Tilt (-60..+60 deg, 16-bit signed)      */
+    0x15, 0xC4, 0x25, 0x3C, 0x35, 0xC4, 0x45, 0x3C,
+    0x65, 0x14, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+    0x05, 0x01, 0x09, 0x32,                             /*   Generic Desktop Z (0..1 hover height, 8-bit)      */
+    0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01,
+    0x65, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    0xC0, 0xC0
 };
 
-struct __attribute__((packed)) PointerReport5 {
-    uint8_t  buttons;
-    uint16_t x;
-    uint16_t y;
+struct __attribute__((packed)) DigitizerPointerReport13 {
+    uint8_t  report_id; /* always 1 */
+    uint8_t  flags;     /* bit0=InRange(0x32), bit1=TipSwitch(0x42) */
+    uint16_t x;         /* 0..32767 */
+    uint16_t y;         /* 0..32767 */
+    uint16_t pressure;  /* 0..16383 */
+    int16_t  tilt_x;    /* 0 */
+    int16_t  tilt_y;    /* 0 */
+    uint8_t  z;         /* 1 when hovering, 0 when touching/out */
 };
+static_assert(sizeof(DigitizerPointerReport13) == 13, "Digitizer HID report must be 13 bytes");
 
 class Tb375fcTouchMetaClass final : public OSMetaClass {
 public:
@@ -135,14 +157,26 @@ static IOReturn call_handle_report(IOService *dev, IOMemoryDescriptor *report)
     return reinterpret_cast<HandleReportFn>(fn)(dev, report, 0 /* kIOHIDReportTypeInput */, 0);
 }
 
-static IOReturn send_pointer_report(uint8_t buttons, uint16_t x, uint16_t y)
+static IOReturn send_digitizer_report(bool inRange, bool tipDown, uint16_t x, uint16_t y)
 {
     if (!gTouchHidDevice) return kIOReturnNotReady;
     if (x > 2943u) x = 2943u;
     if (y > 1839u) y = 1839u;
     gLastX = x;
     gLastY = y;
-    PointerReport5 rep = {buttons, x, y};
+    const uint16_t sx = (uint16_t)(((uint32_t)x * 32767u) / 2943u);
+    const uint16_t sy = (uint16_t)(((uint32_t)y * 32767u) / 1839u);
+    const uint8_t flags = (uint8_t)((inRange ? 0x01u : 0x00u) | (tipDown ? 0x02u : 0x00u));
+    DigitizerPointerReport13 rep = {
+        1u,
+        flags,
+        sx,
+        sy,
+        tipDown ? (uint16_t)8192u : (uint16_t)0u,
+        0,
+        0,
+        (inRange && !tipDown) ? (uint8_t)1u : (uint8_t)0u
+    };
     IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::withBytes(&rep, sizeof(rep), kIODirectionNone);
     if (!desc) return kIOReturnNoMemory;
     IOReturn rc = call_handle_report(gTouchHidDevice, desc);
@@ -266,6 +300,16 @@ IOService *tb375fc_touch_hid_allocate(void)
     return dev;
 }
 
+void tb375fc_touch_hid_post_init(IOService *dev)
+{
+    if (!dev) return;
+    char cid[37] = {};
+    tb375fc_macos_display_container_uuid(cid);
+    dev->setProperty("ContainerID", cid);
+    dev->setProperty("DisplayIntegrated", kOSBooleanTrue);
+    IOLog("Tb375fcTouchHidMacos: bound ContainerID=%s DisplayIntegrated=true\n", cid);
+}
+
 IOReturn tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active_mask_out)
 {
     uint16_t mask = 0;
@@ -282,10 +326,16 @@ IOReturn tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active
     const uint16_t prev = gPrevMask;
     gPrevMask = mask;
     if (primary) {
-        return send_pointer_report(0x01u, primary->disp_x, primary->disp_y);
+        /* On initial contact, send InRange hover at exact target first so macOS moves cursor
+         * to (x, y) before asserting TipSwitch (left-button down). */
+        if (prev == 0u) {
+            (void)send_digitizer_report(true, false, primary->disp_x, primary->disp_y);
+        }
+        return send_digitizer_report(true, true, primary->disp_x, primary->disp_y);
     }
     if (prev != 0u) {
-        return send_pointer_report(0x00u, gLastX, gLastY);
+        (void)send_digitizer_report(true, false, gLastX, gLastY);
+        return send_digitizer_report(false, false, gLastX, gLastY);
     }
     return kIOReturnSuccess;
 }
@@ -293,25 +343,65 @@ IOReturn tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active
 IOReturn tb375fc_touch_hid_release_all(void)
 {
     gPrevMask = 0;
-    return send_pointer_report(0x00u, gLastX, gLastY);
+    (void)send_digitizer_report(true, false, gLastX, gLastY);
+    return send_digitizer_report(false, false, gLastX, gLastY);
 }
 
 void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out)
 {
     if (event_svc_found_out) *event_svc_found_out = false;
     if (!gTouchHidDevice) return;
+    static bool sEventDriverAttempted = false;
     OSIterator *c_it = gTouchHidDevice->getChildIterator(gIOServicePlane);
     if (!c_it) return;
     while (IORegistryEntry *iface = OSDynamicCast(IORegistryEntry, c_it->getNextObject())) {
         const char *icls = iface->getMetaClass() ? iface->getMetaClass()->getClassName() : "?";
+        bool foundChild = false;
         OSIterator *g_it = iface->getChildIterator(gIOServicePlane);
-        if (!g_it) continue;
-        while (IORegistryEntry *esvc = OSDynamicCast(IORegistryEntry, g_it->getNextObject())) {
-            const char *ecls = esvc->getMetaClass() ? esvc->getMetaClass()->getClassName() : "?";
-            IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s\n", icls, ecls);
-            if (event_svc_found_out) *event_svc_found_out = true;
+        if (g_it) {
+            while (IORegistryEntry *esvc = OSDynamicCast(IORegistryEntry, g_it->getNextObject())) {
+                const char *ecls = esvc->getMetaClass() ? esvc->getMetaClass()->getClassName() : "?";
+                IOLog("Tb375fcTouch[hid-tree]: iface=%s eventSvc=%s\n", icls, ecls);
+                foundChild = true;
+                if (event_svc_found_out) *event_svc_found_out = true;
+            }
+            g_it->release();
         }
-        g_it->release();
+        /* macOS 27 kernelcache omits IOHIDEventDriver's generic Digitizer/Pointer IOKitPersonalities
+         * (moved to DriverKit, which depends on kernelmanagerd). Prelinked com.apple.iokit.IOHIDFamily
+         * still ships concrete IOHIDEventDriver::alloc(), so instantiate and bind it directly! */
+        if (!foundChild && !sEventDriverAttempted && strcmp(icls, "IOHIDInterface") == 0) {
+            sEventDriverAttempted = true;
+            IOService *ifaceSvc = OSDynamicCast(IOService, iface);
+            OSObject *rawDrv = OSMetaClass::allocClassWithName("IOHIDEventDriver");
+            IOService *drv = OSDynamicCast(IOService, rawDrv);
+            if (ifaceSvc && drv) {
+                OSDictionary *dprops = OSDictionary::withCapacity(4);
+                if (dprops) {
+                    dprops->setObject("Built-In", kOSBooleanTrue);
+                    dprops->setObject("DisplayIntegrated", kOSBooleanTrue);
+                }
+                bool inited = dprops && drv->init(dprops);
+                if (dprops) dprops->release();
+                bool attached = inited && drv->attach(ifaceSvc);
+                bool started = attached && drv->start(ifaceSvc);
+                if (started) {
+                    drv->registerService();
+                    IOLog("Tb375fcTouchHidMacos: attached IOHIDEventDriver=%p to IOHIDInterface=%p (OK)\n",
+                          (void *)drv, (void *)ifaceSvc);
+                    if (event_svc_found_out) *event_svc_found_out = true;
+                } else {
+                    IOLog("Tb375fcTouchHidMacos: IOHIDEventDriver init=%d attach=%d start=%d FAILED\n",
+                          (int)inited, (int)attached, (int)started);
+                    if (attached) drv->detach(ifaceSvc);
+                }
+                drv->release();
+            } else {
+                IOLog("Tb375fcTouchHidMacos: allocClassWithName(IOHIDEventDriver) failed (raw=%p iface=%p)\n",
+                      (void *)rawDrv, (void *)ifaceSvc);
+                if (rawDrv) rawDrv->release();
+            }
+        }
     }
     c_it->release();
 }

@@ -4361,13 +4361,18 @@ static void maliDriverWorker(void *, wait_result_t) {
                 __atomic_store_n(&gMali.gpuBoostUntilNs, gpuBoostNs, __ATOMIC_RELAXED);
                 __atomic_store_n(&gMali.gpuGpmUntilNs,   gpuGpmNs,   __ATOMIC_RELAXED);
             }
-            /* v20ad: Use TH_BUCKET_SHARE_FG (1) + TH_BUCKET_SHARE_IN (2) instead of TH_BUCKET_RUN (6)
-             * so background daemons NEVER wake idle desktop to 3.35GHz, while 1T FG/UI work boosts immediately! */
+            /* Include TH_BUCKET_FIXPRI (0: WindowServer ws_main_thread) + FG (1) + IN (2) so
+             * WindowServer shader compilation and UI compositing never crawl at 1.0GHz IDLE.
+             * Also detect heavy default-bucket load (macOS daemon/app/loginwindow launch). */
             const uint32_t fgRunCnt = (!dispOff)
-                ? (__atomic_load_n(&sched_run_buckets[1], __ATOMIC_RELAXED) +
+                ? (__atomic_load_n(&sched_run_buckets[0], __ATOMIC_RELAXED) +
+                   __atomic_load_n(&sched_run_buckets[1], __ATOMIC_RELAXED) +
                    __atomic_load_n(&sched_run_buckets[2], __ATOMIC_RELAXED))
                 : 0u;
-            if (fgRunCnt >= 1u) { if (sCpuBusyTicks < 100u) ++sCpuBusyTicks; } else { sCpuBusyTicks = 0u; }
+            const uint32_t dfRunCnt = (!dispOff)
+                ? __atomic_load_n(&sched_run_buckets[3], __ATOMIC_RELAXED)
+                : 0u;
+            if (fgRunCnt >= 1u || dfRunCnt >= 2u) { if (sCpuBusyTicks < 100u) ++sCpuBusyTicks; } else { sCpuBusyTicks = 0u; }
             if (sCpuBusyTicks >= 3u) {
                 __atomic_store_n(&gMali.cpuBusyUntilNs, nowNs + 250000000ULL, __ATOMIC_RELAXED);
             }
@@ -4386,25 +4391,27 @@ static void maliDriverWorker(void *, wait_result_t) {
                 wantTier = 3u;     /* SLEEP: safe 1000/1200/1400MHz CPU + dram=3094 + GPU 265MHz@0.60V */
                 wantGpuTier = 0u;
             } else if (touchFresh || wsHeavyBurst) {
-                wantTier = 2u;     /* v20ap: Short interactive touch/app-open/exit burst -> TURBO CPU + signed OPP[0] 1400MHz GPU (+8.8% BW!) */
+                wantTier = 2u;     /* Short interactive touch/app-open/exit burst -> TURBO CPU + signed OPP[0] 1400MHz GPU */
                 wantGpuTier = 3u;
             } else if (tick <= 1500u) {
-                wantTier = 2u;     /* Boot phase stays cool at 1319MHz GPU */
+                wantTier = 2u;     /* Early boot burst (0..15s) */
                 wantGpuTier = 2u;
             } else if (gpuGpmCoolCpu) {
-                wantTier = 1u;     /* Sustained >=150ms heavy 3D (e.g. MaliBench): GPM 3.0 cool MED CPU + full 1319MHz GPU */
+                wantTier = 1u;     /* Sustained >=150ms heavy 3D: GPM 3.0 cool MED CPU + full 1319MHz GPU */
                 wantGpuTier = 2u;
             } else if (touchActive) {
                 wantTier = 2u;
                 wantGpuTier = 2u;
             } else if (gpuLoadBurst) {
-                wantTier = 1u;     /* Cool MED CPU (1400/1800/2000) + full BURST GPU (1319MHz) + DRAM 8528 */
+                wantTier = 1u;     /* Cool MED CPU + full BURST GPU (1319MHz) + DRAM 8528 */
                 wantGpuTier = 2u;
             } else if ((activeCadence && subNs > 0ULL && nowNs <= subNs + 90000000ULL) || wsMedHold) {
                 wantTier = (sCpuBusyTicks >= 6u) ? 2u : 1u;
-                wantGpuTier = 1u;  /* Cool MED 948MHz@0.806V for 60fps video & steady UI (CPU Turbo on >=60ms FG burst) */
-            } else if (cpuLoadBoost) {
-                wantTier = 2u;     /* Pure-CPU load boost (JS/compile/C1-C3) + DRAM 8528, keeping GPU cool at 265MHz! */
+                wantGpuTier = 1u;  /* Cool MED 948MHz@0.806V for steady UI */
+            } else if (tick <= 12000u || cpuLoadBoost) {
+                /* macOS boot (15..120s) + active CPU work: keep cool SAFE CPU (1700/2200/2400MHz via
+                 * bootCoolGate) + 8528 Mbps DRAM while GPU stays cool at 265MHz when idle! */
+                wantTier = 2u;
                 wantGpuTier = 0u;
             }
             if (false) {
@@ -4429,9 +4436,10 @@ static void maliDriverWorker(void *, wait_result_t) {
             }
             sPrevTickNs = nowNs;
             uint32_t prevCool = __atomic_load_n(&gMali.cpuThermalCool, __ATOMIC_RELAXED);
-            /* Keep late boot phase (10..120s unless user touched) cool so device reaches Lock Screen cold */
+            /* Keep late boot phase (10..120s unless user touched) at cool SAFE 1700/2200/2400MHz so
+             * macOS boots fast (2.2x CPU + 2.75x DRAM vs IDLE) without ever tripping MCUPM thermal limits. */
             const bool userTouchAct = (touchNs > 0ULL && nowNs <= touchNs + 3500000000ULL);
-            const bool bootCoolGate = ((tick > 1000u && tick <= 1500u) || (tick > 1500u && tick <= 12000u && cpuLoadBoost && !userTouchAct && !wsHeavyBurst));
+            const bool bootCoolGate = ((tick > 1000u && tick <= 12000u) && !userTouchAct && !wsHeavyBurst);
             if (wantTier == 2u && cpuCur == 2u && !bootCoolGate && !gpuGpmCoolCpu && prevCool == 0u) {
                 sTurboBudgetMs += dtTickMs;
                 sTier2AgeMs += dtTickMs;

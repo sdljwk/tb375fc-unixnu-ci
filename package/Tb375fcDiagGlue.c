@@ -28,6 +28,7 @@ extern char *debug_buf_base, *debug_buf_ptr;
 extern const char *debugger_panic_str, *debugger_message;
 extern va_list *debugger_panic_args;
 extern unsigned long debugger_panic_caller;
+extern void IOLog(const char *, ...);
 extern int vsnprintf(char *, size_t, const char *, va_list);
 extern uintptr_t ml_io_map(uintptr_t pa, uintptr_t size);
 
@@ -179,6 +180,11 @@ tb375fc_glue_msgbuf(char c)
 void
 tb375fc_glue_process(int pid, const char *name, const char *stage)
 {
+	/* Avoid flooding uncached MMIO FB console (IRQs off per glyph/row clear) for 260+ routine
+	 * macOS daemon execs; keep launchd, WindowServer, loginwindow, and early pids (< 32). */
+	if (pid >= 32 && name && !same(name, "WindowServer") && !same(name, "loginwindow")) {
+		return;
+	}
 	put_str("[exec] ");
 	put_str(name);
 	tb375fc_diag_putc('[');
@@ -270,6 +276,9 @@ tb375fc_glue_exit(int pid, const char *name, int rv, unsigned ns, uint64_t code)
 				fp = frame[0];
 			}
 		}
+	}
+	if (pid != 1 && rv == 0 && (!name || (!same(name, "WindowServer") && !same(name, "loginwindow")))) {
+		return;
 	}
 	put_str("[exit] ");
 	put_str(name);
@@ -586,6 +595,9 @@ poll_thread(__unused void *param, __unused wait_result_t wr)
 				put_str(" t=");
 				put_dec(seconds);
 				tb375fc_diag_putc('\n');
+				if (seconds >= 5u && flush_err_logs <= 8u) {
+					IOLog("[tbdiag] flush err=%d t=%u\n", rc, seconds);
+				}
 			}
 		}
 	}

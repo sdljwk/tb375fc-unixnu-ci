@@ -38,6 +38,7 @@ extern kmod_info_t g_kernel_kmod_info;
 extern void _GLOBAL__sub_I_Tb375fcTouchHid_cpp(void) asm("__GLOBAL__sub_I_Tb375fcTouchHid.cpp");
 extern void _GLOBAL__sub_I_Tb375fcStylusHid_cpp(void) asm("__GLOBAL__sub_I_Tb375fcStylusHid.cpp");
 extern IOService *tb375fc_touch_hid_allocate(void);
+extern void       tb375fc_touch_hid_post_init(IOService *dev);
 extern IOReturn   tb375fc_touch_hid_send_frame(const nvt_frame_t *frame, uint16_t *active_mask_out);
 extern IOReturn   tb375fc_touch_hid_release_all(void);
 extern void       tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out);
@@ -281,10 +282,11 @@ static bool registerHidDevice(bool *stylus_ok_out) {
     hid->setProperty("Product", "TB375FC Touch Pointer");
     hid->setProperty("VendorID", 0x0603ULL, 32);
     hid->setProperty("ProductID", 0x3653ULL, 32);
-    hid->setProperty("PrimaryUsagePage", 1ULL, 32);
-    hid->setProperty("PrimaryUsage", 2ULL, 32);
+    hid->setProperty("PrimaryUsagePage", 0x0DULL, 32);
+    hid->setProperty("PrimaryUsage", 0x01ULL, 32);
     hid->setProperty("Built-In", kOSBooleanTrue);
-    hid->setProperty("HIDDefaultBehavior", "Mouse");
+    hid->setProperty("DisplayIntegrated", kOSBooleanTrue);
+    tb375fc_touch_hid_post_init(hid);
 
     bool attached = hid->attach(root);
     bool started  = attached && hid->start(root);
@@ -295,7 +297,11 @@ static bool registerHidDevice(bool *stylus_ok_out) {
         return false;
     }
     hid->registerService();
-    IOLog("Tb375fcTouch: Tb375fcTouchHid PUBLISHED (2944x1840 10-Finger Multi-Touch 0x0D/0x04)\n");
+    IOLog("Tb375fcTouch: Tb375fcTouchHid PUBLISHED (2944x1840 Digitizer 0x0D/0x01 -> Stylus 0x20)\n");
+    {
+        bool ev_now = false;
+        tb375fc_touch_hid_inspect_tree(&ev_now);
+    }
 
     uint32_t stylus_en = 1u;
     (void)PE_parse_boot_argn("stylus", &stylus_en, sizeof(stylus_en));

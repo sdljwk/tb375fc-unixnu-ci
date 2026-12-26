@@ -1021,10 +1021,16 @@ extern "C" void native_legacy_transfer_observed(IOReturn status, const void *req
 {
     if (status == kIOReturnSuccess) {
         gTransfers = gTransfers + 1;
+        const uint64_t n = gTransfers;
         if (!gTransferOkLogged) {
             gTransferOkLogged = true;
             printf("TB710FU GopDisplay: first transfer ok bytes=%llu request=%p transfers=%llu\n",
-                   (unsigned long long)bytes, request, (unsigned long long)gTransfers);
+                   (unsigned long long)bytes, request, (unsigned long long)n);
+        } else if (n == 2 || n == 5 || n == 10 || n == 30 || n == 100) {
+            printf("TB710FU GopDisplay: transfer #%llu ok bytes=%llu retires=%llu vsync=%llu/%llu\n",
+                   (unsigned long long)n, (unsigned long long)bytes,
+                   (unsigned long long)gRetirements,
+                   (unsigned long long)gVsyncSends, (unsigned long long)gVsyncDelivered);
         }
     } else if (!gTransferFailLogged) {
         gTransferFailLogged = true;
@@ -1232,7 +1238,9 @@ extern "C" void native_legacy_retirement_observed(IOService *display)
     gRetirements = gRetirements + 1;
     if (!gRetireLogged) {
         gRetireLogged = true;
-        tb710fu_gop_blank_now();
+        /* TB375FC MT6897 uses gBootScanoutVa (0xFC16F000) directly as the live GOP scanout
+         * buffer (no separate hardware DPU flip). Never blank gBootScanoutVa here or it
+         * immediately erases WindowServer's first rendered frame back to solid black! */
         printf("TB710FU GopDisplay: first retirement display=%p retires=%llu\n",
                (void *)display, (unsigned long long)gRetirements);
     }
