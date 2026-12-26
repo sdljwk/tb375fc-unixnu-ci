@@ -4350,10 +4350,12 @@ static void maliDriverWorker(void *, wait_result_t) {
              * thermal meltdown -> 733MHz CPU!) and require >=150ms sustained non-WS waiter saturation
              * before engaging GPM 3.0 CPU-cool, NEVER during active touch/app-open/SpringBoard! */
             static uint32_t sNonWsBusyTicks = 0u;
+            static uint32_t sGpuActiveTicks = 0u;
             static uint32_t sCpuBusyTicks   = 0u;
             const uint32_t nonWsWaiters = __atomic_load_n(&gMali.nonWsFenceWaiters, __ATOMIC_RELAXED);
             const bool gpuActiveNow = (!dispOff && gMali.maliReg.va) && ((rd32(gMali.maliReg.va, GPU_STATUS) & 1u) != 0u);
             const bool nonWsBusyNow = gpuActiveNow && (nonWsWaiters > 0u);
+            if (gpuActiveNow) { if (sGpuActiveTicks < 100u) ++sGpuActiveTicks; } else { sGpuActiveTicks = 0u; }
             if (nonWsBusyNow) { if (sNonWsBusyTicks < 100u) ++sNonWsBusyTicks; } else { sNonWsBusyTicks = 0u; }
             if (sNonWsBusyTicks >= 15u) {
                 gpuBoostNs = nowNs + 400000000ULL;
@@ -4408,6 +4410,17 @@ static void maliDriverWorker(void *, wait_result_t) {
             } else if ((activeCadence && subNs > 0ULL && nowNs <= subNs + 90000000ULL) || wsMedHold) {
                 wantTier = (sCpuBusyTicks >= 6u) ? 2u : 1u;
                 wantGpuTier = 1u;  /* Cool MED 948MHz@0.806V for steady UI */
+            } else if (sGpuActiveTicks >= 4u) {
+                /* Any client (including WindowServer heavy compositing shaders) continuously active on
+                 * Mali-G615 for >=40ms: immediately boost to BURST 1319MHz + 8528 Mbps DRAM to prevent
+                 * the 265MHz IDLE death spiral! */
+                wantTier = (sCpuBusyTicks >= 6u || tick <= 12000u) ? 2u : 1u;
+                wantGpuTier = 2u;
+            } else if (gpuActiveNow || (subNs > 0ULL && nowNs <= subNs + 60000000ULL)) {
+                /* Active GPU work or fresh submission: raise immediately from 265MHz IDLE -> MED 948MHz
+                 * + 8528 Mbps DRAM so single heavy WindowServer frames never stall at 265MHz. */
+                wantTier = (sCpuBusyTicks >= 6u || tick <= 12000u || cpuLoadBoost) ? 2u : 1u;
+                wantGpuTier = 1u;
             } else if (tick <= 12000u || cpuLoadBoost) {
                 /* macOS boot (15..120s) + active CPU work: keep cool SAFE CPU (1700/2200/2400MHz via
                  * bootCoolGate) + 8528 Mbps DRAM while GPU stays cool at 265MHz when idle! */

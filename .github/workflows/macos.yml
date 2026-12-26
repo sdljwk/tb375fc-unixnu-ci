@@ -116,6 +116,7 @@ jobs:
         working-directory: framework
         run: |
           git submodule update --init drivers/ArmCpu drivers/GopFramebuffer
+          python3 ../device/patches/framework/patch-armcpu-mt6897.py drivers/ArmCpu/ArmCpu.cpp
 
       - name: Build the arm64e kernel and read-only UFS adapter
         id: kernel

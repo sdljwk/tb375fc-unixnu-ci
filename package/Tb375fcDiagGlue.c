@@ -31,6 +31,11 @@ extern unsigned long debugger_panic_caller;
 extern void IOLog(const char *, ...);
 extern int vsnprintf(char *, size_t, const char *, va_list);
 extern uintptr_t ml_io_map(uintptr_t pa, uintptr_t size);
+__attribute__((weak)) extern volatile uint32_t armcpu_smp_requested;
+__attribute__((weak)) extern volatile uint32_t armcpu_smp_running;
+__attribute__((weak)) extern volatile uint32_t armcpu_smp_step[16];
+__attribute__((weak)) extern volatile uint32_t armcpu_smp_fail[16];
+__attribute__((weak)) extern volatile uint32_t armcpu_core_sgi[16];
 
 /*
  * Watchdog lifetime. stage0 armed TOPRGU (~30 s, LK's mode bits); UEFI's Tb375fcDiagDxe pets it until
@@ -572,6 +577,61 @@ tb375fc_diag_sleep_ms(uint32_t ms)
 }
 
 static void
+report_smp(unsigned seconds, bool to_iolog)
+{
+	const volatile uint32_t *p_run = &armcpu_smp_running;
+	const volatile uint32_t *p_step = armcpu_smp_step;
+	const volatile uint32_t *p_req = &armcpu_smp_requested;
+	const volatile uint32_t *p_fail = armcpu_smp_fail;
+	const volatile uint32_t *p_sgi = armcpu_core_sgi;
+	if (!p_run || !p_step) {
+		return;
+	}
+	uint32_t req = p_req ? *p_req : 0u;
+	uint32_t run = *p_run;
+	put_str("[smp] t=");
+	put_dec(seconds);
+	put_str(" req=");
+	put_dec(req);
+	put_str(" run=");
+	put_dec(run);
+	put_str(" step=");
+	for (unsigned i = 1; i < 8; i++) {
+		if (i > 1) tb375fc_diag_putc('/');
+		put_dec(p_step[i]);
+	}
+	if (p_sgi) {
+		put_str(" sgi=");
+		for (unsigned i = 0; i < 8; i++) {
+			if (i > 0) tb375fc_diag_putc('/');
+			put_dec(p_sgi[i]);
+		}
+	}
+	tb375fc_diag_putc('\n');
+	if (to_iolog) {
+		IOLog("Tb375fcSmp: t=%u req=%u running=%u step=%u/%u/%u/%u/%u/%u/%u fail=%u/%u/%u/%u/%u/%u/%u sgi=%u/%u/%u/%u/%u/%u/%u/%u\n",
+		      seconds, req, run,
+		      p_step[1], p_step[2], p_step[3],
+		      p_step[4], p_step[5], p_step[6], p_step[7],
+		      p_fail ? p_fail[1] : 0u,
+		      p_fail ? p_fail[2] : 0u,
+		      p_fail ? p_fail[3] : 0u,
+		      p_fail ? p_fail[4] : 0u,
+		      p_fail ? p_fail[5] : 0u,
+		      p_fail ? p_fail[6] : 0u,
+		      p_fail ? p_fail[7] : 0u,
+		      p_sgi ? p_sgi[0] : 0u,
+		      p_sgi ? p_sgi[1] : 0u,
+		      p_sgi ? p_sgi[2] : 0u,
+		      p_sgi ? p_sgi[3] : 0u,
+		      p_sgi ? p_sgi[4] : 0u,
+		      p_sgi ? p_sgi[5] : 0u,
+		      p_sgi ? p_sgi[6] : 0u,
+		      p_sgi ? p_sgi[7] : 0u);
+	}
+}
+
+static void
 poll_thread(__unused void *param, __unused wait_result_t wr)
 {
 	unsigned flush_err_logs = 0;
@@ -582,11 +642,20 @@ poll_thread(__unused void *param, __unused wait_result_t wr)
 		} else if (wdt && seconds == WDT_PET_SECONDS) {
 			tb375fc_diag_stage("tbdiag watchdog no longer petted");
 		}
+		if (seconds == 5u || seconds == 15u || seconds == 30u || seconds == 60u) {
+			report_smp(seconds, true);
+		}
 		if (seconds && seconds % 30 == 0) {
 			report_waits(seconds);
 		}
 		IOSleep(1000);
-		if (seconds < 60 || (seconds & 1u) == 0u) {
+		/* Flush every 1s for 0..29s, every 2s for 30..119s, then every 30s to avoid
+		 * contending with APFS on Tb375fcUfs io_lock during steady-state desktop use.
+		 * Panics still flush immediately via tb375fc_glue_panic(). */
+		bool do_flush = (seconds < 30u) ||
+		                (seconds < 120u && (seconds & 1u) == 0u) ||
+		                ((seconds % 30u) == 0u);
+		if (do_flush) {
 			int rc = tb375fc_diag_flush_sleepable();
 			if (rc != 0 && flush_err_logs < 12u) {
 				flush_err_logs++;
@@ -614,7 +683,7 @@ tb375fc_glue_start(void)
 		wdt = ml_io_map(WDT_PA, 0x1000);
 	}
 	tb375fc_diag_stage(wdt ? "tbdiag watchdog petted for 120 s" : "tbdiag watchdog map FAILED");
-	if (kernel_thread_start_priority(poll_thread, NULL, 95, &th) == KERN_SUCCESS) {
+	if (kernel_thread_start_priority(poll_thread, NULL, 81, &th) == KERN_SUCCESS) {
 		thread_deallocate(th);
 		tb375fc_diag_stage("tbdiag poll thread started");
 	} else {
