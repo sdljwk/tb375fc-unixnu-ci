@@ -360,6 +360,8 @@ void tb375fc_touch_hid_post_init(IOService *dev)
     IOLog("Tb375fcTouchHidMacos: external USB Mouse mode (0x01/0x02, no DisplayIntegrated)\n");
 }
 
+void tb375fc_touch_hid_inspect_tree(bool *event_svc_found_out);
+
 uint32_t tb375fc_touch_hid_is_ready(void)
 {
     IOService *drv = gTouchEventDriver;
